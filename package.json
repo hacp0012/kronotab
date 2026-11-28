@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@zenbase/sdk": "file:../../ZENBAAS/zenbaas/sdks/js-ts",
+    "@hacp0012/zenbase-sdk": "^1.0.1",
     "dictionary-en": "^4.0.0",
     "dictionary-fr": "^3.0.0",
     "nspell": "^2.1.5",

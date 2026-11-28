@@ -1,5 +1,5 @@
-import { Zenbase } from '@zenbase/sdk';
-import type { ZenbaseUser } from '@zenbase/sdk';
+import { Zenbase } from '@hacp0012/zenbase-sdk';
+import type { ZenbaseUser } from '@hacp0012/zenbase-sdk';
 import {
   StoredAuthSession,
   ZenbaseConnectionConfig,
