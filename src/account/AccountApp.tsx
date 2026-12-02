@@ -31,6 +31,7 @@ import {
 } from '../shared/types';
 import { useChromeStorage } from '../shared/useChromeStorage';
 import { useTheme } from '../shared/useTheme';
+import { useSyncUiPresence } from '../shared/useSyncUiPresence';
 import { usePersistWindowBounds } from '../shared/windowUtils';
 import {
   SYNC_SETTINGS_KEY,
@@ -70,6 +71,7 @@ function formatSyncTime(ts: number | null): string {
 export const AccountApp: React.FC = () => {
   // Thème synchronisé Material You + persistance des dimensions de la fenêtre flottante
   useTheme();
+  useSyncUiPresence();
   usePersistWindowBounds('account', true);
 
   const [session, setSession, sessionLoaded] =
@@ -144,7 +146,7 @@ export const AccountApp: React.FC = () => {
     setAvatarImgFailed(false);
   }, [session?.profile?.avatar_url]);
 
-  // Vérifie silencieusement la session au lancement de la fenêtre
+  // Vérifie silencieusement la session au lancement de la fenêtre (avec cache TTL 10 min)
   useEffect(() => {
     if (!sessionLoaded || !session?.token) return;
     if (verifiedTokenRef.current === session.token) return;
@@ -155,7 +157,7 @@ export const AccountApp: React.FC = () => {
       if (cancelled) return;
       if (res.unauthorized) {
         setSession(null);
-      } else if (res.session && !res.unreachable) {
+      } else if (res.session && !res.unreachable && res.changed) {
         setSession(res.session);
       }
     });
@@ -834,6 +836,16 @@ export const AccountApp: React.FC = () => {
                       </span>
                       <span className="font-medium text-md-on-surface">
                         {formatSyncTime(syncState.lastSyncedAt)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-md-on-surface-variant">Mode</span>
+                      <span className="font-medium text-md-on-surface">
+                        {syncState.realtimeConnected
+                          ? 'Temps réel (WebSocket)'
+                          : syncSettings.autoSync
+                          ? 'Delta adaptatif'
+                          : 'Manuel'}
                       </span>
                     </div>
                     {syncState.pendingDomains.length > 0 && (

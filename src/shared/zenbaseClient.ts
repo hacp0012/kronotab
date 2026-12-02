@@ -10,6 +10,99 @@ const PROFILES_COLLECTION = 'user_profiles';
 const AVATAR_FOLDER = '/avatars';
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 Mo
 const MAX_AVATAR_DIMENSION = 512;
+const SESSION_VERIFY_CACHE_KEY = 'zenbaseSessionVerifiedCache';
+const SESSION_VERIFY_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+interface SessionVerifyCacheEntry {
+  token: string;
+  verifiedAt: number;
+}
+
+interface RefreshSessionOutcome {
+  session: StoredAuthSession | null;
+  unauthorized: boolean;
+  unreachable: boolean;
+  changed: boolean;
+  fromCache?: boolean;
+}
+
+let cachedSharedClient: {
+  cacheKey: string;
+  client: Zenbase;
+} | null = null;
+let memorySessionVerifyCache: SessionVerifyCacheEntry | null = null;
+const inFlightSessionRefresh = new Map<string, Promise<RefreshSessionOutcome>>();
+
+function hasChromeLocalStorage(): boolean {
+  return (
+    typeof chrome !== 'undefined' &&
+    typeof chrome.storage !== 'undefined' &&
+    typeof chrome.storage.local !== 'undefined'
+  );
+}
+
+async function readSessionVerifyCache(): Promise<SessionVerifyCacheEntry | null> {
+  if (memorySessionVerifyCache) {
+    return memorySessionVerifyCache;
+  }
+  if (!hasChromeLocalStorage()) return null;
+  try {
+    const res = await chrome.storage.local.get([SESSION_VERIFY_CACHE_KEY]);
+    const entry = res[SESSION_VERIFY_CACHE_KEY] as
+      | Partial<SessionVerifyCacheEntry>
+      | undefined;
+    if (
+      entry &&
+      typeof entry.token === 'string' &&
+      typeof entry.verifiedAt === 'number'
+    ) {
+      memorySessionVerifyCache = {
+        token: entry.token,
+        verifiedAt: entry.verifiedAt,
+      };
+      return memorySessionVerifyCache;
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return null;
+}
+
+export async function markSessionVerified(token: string | null): Promise<void> {
+  if (!token) {
+    memorySessionVerifyCache = null;
+    if (hasChromeLocalStorage()) {
+      await chrome.storage.local.remove(SESSION_VERIFY_CACHE_KEY).catch(() => {});
+    }
+    return;
+  }
+  const entry: SessionVerifyCacheEntry = { token, verifiedAt: Date.now() };
+  memorySessionVerifyCache = entry;
+  if (hasChromeLocalStorage()) {
+    await chrome.storage.local
+      .set({ [SESSION_VERIFY_CACHE_KEY]: entry })
+      .catch(() => {});
+  }
+}
+
+export function isSameStoredSession(
+  a: StoredAuthSession | null | undefined,
+  b: StoredAuthSession | null | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.token === b.token &&
+    a.user.id === b.user.id &&
+    a.user.email === b.user.email &&
+    a.user.auth_method === b.user.auth_method &&
+    a.user.is_blocked === b.user.is_blocked &&
+    (a.profile?.display_name ?? '') === (b.profile?.display_name ?? '') &&
+    (a.profile?.avatar_url ?? null) === (b.profile?.avatar_url ?? null) &&
+    (a.profile?.avatar_file_id ?? null) === (b.profile?.avatar_file_id ?? null) &&
+    (a.profile?.email ?? '') === (b.profile?.email ?? '')
+  );
+}
 
 export function isZenbaseConfigured(config: ZenbaseConnectionConfig): boolean {
   return Boolean(config.endpoint.trim() && config.apiKey.trim());
@@ -39,6 +132,39 @@ export function createZenbaseClient(
   }
 
   return client;
+}
+
+/**
+ * Retourne une instance Zenbase réutilisable pour la même combinaison (endpoint, apiKey, token)
+ * afin d'éviter la recréation répétée du client et de conserver l'état Realtime/HTTP.
+ */
+export function getSharedZenbaseClient(
+  config: ZenbaseConnectionConfig,
+  token?: string | null
+): Zenbase {
+  const endpoint = config.endpoint.trim();
+  const apiKey = config.apiKey.trim();
+  const normalizedToken = token || '';
+  const cacheKey = `${endpoint}::${apiKey}::${normalizedToken}`;
+
+  if (cachedSharedClient && cachedSharedClient.cacheKey === cacheKey) {
+    return cachedSharedClient.client;
+  }
+
+  const client = createZenbaseClient(config, token);
+  cachedSharedClient = { cacheKey, client };
+  return client;
+}
+
+export function clearSharedZenbaseClient(): void {
+  if (cachedSharedClient) {
+    try {
+      cachedSharedClient.client.realtime.disconnect();
+    } catch {
+      // ignore
+    }
+    cachedSharedClient = null;
+  }
 }
 
 export function getUserInitials(
@@ -191,6 +317,16 @@ function normalizeProfileDoc(
   };
 }
 
+function isNotFoundErrorMessage(error: string | null | undefined): boolean {
+  if (!error) return false;
+  const lower = error.toLowerCase();
+  return (
+    lower.includes('404') ||
+    lower.includes('not found') ||
+    lower.includes('introuvable')
+  );
+}
+
 export async function fetchUserProfile(
   client: Zenbase,
   user: ZenbaseUser
@@ -201,6 +337,11 @@ export async function fetchUserProfile(
 
   if (byId.data) {
     return normalizeProfileDoc(byId.data, user);
+  }
+
+  // Ne lancer la requête de secours par champ `user_id` qu'en cas de 404 (évite un double appel sur erreur réseau/auth)
+  if (byId.error && !isNotFoundErrorMessage(byId.error)) {
+    return null;
   }
 
   const byField = await client
@@ -352,6 +493,8 @@ export async function signUpWithZenbase(
     warning = `Compte créé, mais le profil n’a pas pu être synchronisé : ${savedProfile.error}`;
   }
 
+  await markSessionVerified(token);
+
   return {
     session: {
       token,
@@ -391,6 +534,8 @@ export async function signInWithZenbasePassword(
   const profile = await fetchUserProfile(client, signInRes.user).catch(
     () => null
   );
+
+  await markSessionVerified(signInRes.token);
 
   return {
     session: {
@@ -448,6 +593,8 @@ export async function verifyZenbaseOtp(
 
   const profile = await fetchUserProfile(client, res.user).catch(() => null);
 
+  await markSessionVerified(res.token);
+
   return {
     session: {
       token: res.token,
@@ -460,49 +607,99 @@ export async function verifyZenbaseOtp(
 
 export async function refreshZenbaseSession(
   config: ZenbaseConnectionConfig,
-  currentSession: StoredAuthSession
-): Promise<{
-  session: StoredAuthSession | null;
-  unauthorized: boolean;
-  unreachable: boolean;
-}> {
+  currentSession: StoredAuthSession,
+  options?: { force?: boolean }
+): Promise<RefreshSessionOutcome> {
   if (!isZenbaseConfigured(config)) {
-    return { session: currentSession, unauthorized: false, unreachable: true };
+    return {
+      session: currentSession,
+      unauthorized: false,
+      unreachable: true,
+      changed: false,
+    };
   }
 
-  const client = createZenbaseClient(config, currentSession.token);
-  const userRes = await client.auth.getUser();
-
-  if (userRes.error || !userRes.data?.user) {
-    const errText = (userRes.error || '').toLowerCase();
-    const isAuthError =
-      errText.includes('401') ||
-      errText.includes('403') ||
-      errText.includes('unauthenticated') ||
-      errText.includes('invalide') ||
-      errText.includes('expir') ||
-      errText.includes('token');
-
-    if (isAuthError) {
-      return { session: null, unauthorized: true, unreachable: false };
+  // Cache TTL (10 min) : évite de relancer GET /auth/user + GET /user_profiles à chaque ouverture de fenêtre
+  if (!options?.force) {
+    const cached = await readSessionVerifyCache();
+    if (
+      cached &&
+      cached.token === currentSession.token &&
+      Date.now() - cached.verifiedAt < SESSION_VERIFY_TTL_MS
+    ) {
+      return {
+        session: currentSession,
+        unauthorized: false,
+        unreachable: false,
+        changed: false,
+        fromCache: true,
+      };
     }
-    return { session: currentSession, unauthorized: false, unreachable: true };
   }
 
-  const freshUser = userRes.data.user;
-  const freshProfile =
-    (await fetchUserProfile(client, freshUser).catch(() => null)) ??
-    currentSession.profile;
+  const dedupKey = `${config.endpoint.trim()}::${currentSession.token}`;
+  const existing = inFlightSessionRefresh.get(dedupKey);
+  if (existing) {
+    return existing;
+  }
 
-  return {
-    session: {
+  const task = (async (): Promise<RefreshSessionOutcome> => {
+    const client = getSharedZenbaseClient(config, currentSession.token);
+    const userRes = await client.auth.getUser();
+
+    if (userRes.error || !userRes.data?.user) {
+      const errText = (userRes.error || '').toLowerCase();
+      const isAuthError =
+        errText.includes('401') ||
+        errText.includes('403') ||
+        errText.includes('unauthenticated') ||
+        errText.includes('invalide') ||
+        errText.includes('expir') ||
+        errText.includes('token');
+
+      if (isAuthError) {
+        await markSessionVerified(null);
+        return {
+          session: null,
+          unauthorized: true,
+          unreachable: false,
+          changed: true,
+        };
+      }
+      return {
+        session: currentSession,
+        unauthorized: false,
+        unreachable: true,
+        changed: false,
+      };
+    }
+
+    const freshUser = userRes.data.user;
+    const freshProfile =
+      (await fetchUserProfile(client, freshUser).catch(() => null)) ??
+      currentSession.profile;
+
+    const nextSession: StoredAuthSession = {
       token: currentSession.token,
       user: freshUser,
       profile: freshProfile,
-    },
-    unauthorized: false,
-    unreachable: false,
-  };
+    };
+
+    await markSessionVerified(currentSession.token);
+
+    return {
+      session: nextSession,
+      unauthorized: false,
+      unreachable: false,
+      changed: !isSameStoredSession(currentSession, nextSession),
+      fromCache: false,
+    };
+  })().finally(() => {
+    inFlightSessionRefresh.delete(dedupKey);
+  });
+
+  inFlightSessionRefresh.set(dedupKey, task);
+  return task;
 }
 
 export async function updateZenbaseProfile(
@@ -597,6 +794,8 @@ export async function signOutFromZenbase(
   config: ZenbaseConnectionConfig,
   token: string
 ): Promise<void> {
+  await markSessionVerified(null);
+  clearSharedZenbaseClient();
   if (!isZenbaseConfigured(config)) return;
   try {
     const client = createZenbaseClient(config, token);

@@ -21,12 +21,16 @@ import {
   ZenbaseSyncSettings,
   ZenbaseSyncState,
 } from './types';
-import { createZenbaseClient, isZenbaseConfigured } from './zenbaseClient';
+import {
+  getSharedZenbaseClient,
+  isZenbaseConfigured,
+} from './zenbaseClient';
 
 export const SYNC_COLLECTION = 'user_sync_data';
 export const SYNC_STATE_KEY = 'zenbaseSyncState';
 export const SYNC_SETTINGS_KEY = 'zenbaseSyncSettings';
 export const SYNC_META_KEY = 'zenbaseSyncMeta';
+export const SYNC_CLIENT_ID_KEY = 'zenbaseSyncClientId';
 
 export const SYNCED_STORAGE_KEYS = [
   'notes',
@@ -49,6 +53,35 @@ export const ALL_SYNC_DOMAINS: SyncDomain[] = [
 ];
 
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours
+const DELTA_PULL_SKEW_MS = 5_000; // Marge de dérive d'horloge pour les requêtes delta
+const DEFAULT_PULL_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min : évite un GET avant chaque push local
+const DEFAULT_FULL_RECONCILE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 h : réconciliation complète de sécurité
+
+let cachedSyncClientId: string | null = null;
+
+export async function getOrCreateSyncClientId(): Promise<string> {
+  if (cachedSyncClientId) return cachedSyncClientId;
+  try {
+    const res = await chrome.storage.local.get([SYNC_CLIENT_ID_KEY]);
+    if (typeof res[SYNC_CLIENT_ID_KEY] === 'string' && res[SYNC_CLIENT_ID_KEY]) {
+      cachedSyncClientId = res[SYNC_CLIENT_ID_KEY] as string;
+      return cachedSyncClientId;
+    }
+  } catch {
+    // ignore
+  }
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `kt_${crypto.randomUUID()}`
+      : `kt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  cachedSyncClientId = generated;
+  try {
+    await chrome.storage.local.set({ [SYNC_CLIENT_ID_KEY]: generated });
+  } catch {
+    // ignore
+  }
+  return generated;
+}
 
 export interface SyncPreferencesPayload {
   themeSettings: ThemeSettings;
@@ -66,6 +99,16 @@ export interface SyncMetaStore {
   userId: string | null;
   domains: Record<SyncDomain, SyncDomainMeta>;
   lastSyncedHashes: Partial<Record<SyncDomain, string>>;
+  /** Dernier pull complet (tous domaines) réussi pour cet utilisateur */
+  lastFullPullAt: number;
+  /** Dernier pull (complet ou delta) réussi */
+  lastPullAt: number;
+  /** Plus grand horodatage distant (`sync_ts` / `updated_at`) observé pour les pulls delta */
+  lastRemoteMaxSyncTs: number;
+  /** Indique si les documents distants portent le champ `sync_ts` (évite toute ambiguïté avec `updated_at`) */
+  supportsDeltaSyncTs: boolean;
+  /** File persistée des domaines locaux en attente de push (survit au sommeil du Service Worker MV3) */
+  pendingDirtyDomains: SyncDomain[];
 }
 
 export interface RemoteSyncDomainDoc {
@@ -75,6 +118,8 @@ export interface RemoteSyncDomainDoc {
   item_updated_at: Record<string, number>;
   tombstones: Record<string, number>;
   updated_at: number;
+  sync_ts?: number;
+  client_id?: string;
 }
 
 export function createEmptyDomainMeta(): SyncDomainMeta {
@@ -92,6 +137,11 @@ export function createEmptySyncMeta(userId: string | null = null): SyncMetaStore
       preferences: createEmptyDomainMeta(),
     },
     lastSyncedHashes: {},
+    lastFullPullAt: 0,
+    lastPullAt: 0,
+    lastRemoteMaxSyncTs: 0,
+    supportsDeltaSyncTs: true,
+    pendingDirtyDomains: [],
   };
 }
 
@@ -105,6 +155,30 @@ export function normalizeSyncMeta(
   base.userId = typeof obj.userId === 'string' ? obj.userId : fallbackUserId;
   if (obj.lastSyncedHashes && typeof obj.lastSyncedHashes === 'object') {
     base.lastSyncedHashes = { ...obj.lastSyncedHashes };
+  }
+  if (typeof obj.lastFullPullAt === 'number' && Number.isFinite(obj.lastFullPullAt)) {
+    base.lastFullPullAt = obj.lastFullPullAt;
+  }
+  if (typeof obj.lastPullAt === 'number' && Number.isFinite(obj.lastPullAt)) {
+    base.lastPullAt = obj.lastPullAt;
+  }
+  if (
+    typeof obj.lastRemoteMaxSyncTs === 'number' &&
+    Number.isFinite(obj.lastRemoteMaxSyncTs)
+  ) {
+    base.lastRemoteMaxSyncTs = obj.lastRemoteMaxSyncTs;
+  }
+  if (typeof obj.supportsDeltaSyncTs === 'boolean') {
+    base.supportsDeltaSyncTs = obj.supportsDeltaSyncTs;
+  }
+  if (Array.isArray(obj.pendingDirtyDomains)) {
+    base.pendingDirtyDomains = Array.from(
+      new Set(
+        obj.pendingDirtyDomains.filter((d): d is SyncDomain =>
+          ALL_SYNC_DOMAINS.includes(d as SyncDomain)
+        )
+      )
+    );
   }
   if (obj.domains && typeof obj.domains === 'object') {
     for (const domain of ALL_SYNC_DOMAINS) {
@@ -711,7 +785,7 @@ export function mergePreferencesSmart(
 // Exécution complète d'un cycle de synchronisation bidirectionnelle
 // ============================================================================
 
-function parseRemoteDoc(raw: unknown): RemoteSyncDomainDoc | null {
+export function parseRemoteDoc(raw: unknown): RemoteSyncDomainDoc | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
   const data =
@@ -721,6 +795,12 @@ function parseRemoteDoc(raw: unknown): RemoteSyncDomainDoc | null {
   const domain = data.domain as SyncDomain | undefined;
   const userId = typeof data.user_id === 'string' ? data.user_id : '';
   if (!userId || !domain || !ALL_SYNC_DOMAINS.includes(domain)) return null;
+
+  const updatedAt = typeof data.updated_at === 'number' ? data.updated_at : 0;
+  const syncTs =
+    typeof data.sync_ts === 'number' && Number.isFinite(data.sync_ts)
+      ? data.sync_ts
+      : undefined;
 
   return {
     user_id: userId,
@@ -734,7 +814,9 @@ function parseRemoteDoc(raw: unknown): RemoteSyncDomainDoc | null {
       data.tombstones && typeof data.tombstones === 'object'
         ? (data.tombstones as Record<string, number>)
         : {},
-    updated_at: typeof data.updated_at === 'number' ? data.updated_at : 0,
+    updated_at: updatedAt,
+    sync_ts: syncTs,
+    client_id: typeof data.client_id === 'string' ? data.client_id : undefined,
   };
 }
 
@@ -770,17 +852,40 @@ export interface BidirectionalSyncOutcome {
   error: string | null;
   pulledDomains: SyncDomain[];
   pushedDomains: SyncDomain[];
+  strategy?: 'push_only' | 'delta' | 'full' | 'account_switch' | 'noop';
+}
+
+export interface DomainPushEntry {
+  domain: SyncDomain;
+  doc: RemoteSyncDomainDoc;
+  hash: string;
 }
 
 export interface AccountSwitchPlan {
   localUpdates: Record<string, unknown>;
   meta: SyncMetaStore;
-  domainsToPush: Array<{
-    domain: SyncDomain;
-    doc: RemoteSyncDomainDoc;
-    hash: string;
-  }>;
+  domainsToPush: DomainPushEntry[];
   pulledDomains: SyncDomain[];
+}
+
+function getRemoteDocSyncTs(doc: RemoteSyncDomainDoc | undefined): number {
+  if (!doc) return 0;
+  return Math.max(doc.sync_ts || 0, doc.updated_at || 0);
+}
+
+export function domainToStorageKeys(domain: SyncDomain): SyncedStorageKey[] {
+  switch (domain) {
+    case 'notes':
+      return ['notes'];
+    case 'todos':
+      return ['todoLists'];
+    case 'kanbans':
+      return ['kanbans', 'kanbanTemplates'];
+    case 'timers':
+      return ['timers'];
+    case 'preferences':
+      return ['themeSettings', 'isTabBarPinned'];
+  }
 }
 
 /**
@@ -793,11 +898,25 @@ export interface AccountSwitchPlan {
 export function buildIsolatedAccountSwitchPlan(
   userId: string,
   remoteByDomain: Map<SyncDomain, RemoteSyncDomainDoc>,
-  now = Date.now()
+  now = Date.now(),
+  clientId?: string
 ): AccountSwitchPlan {
   const meta = createEmptySyncMeta(userId);
+  meta.lastFullPullAt = now;
+  meta.lastPullAt = now;
+  let maxRemoteTs = 0;
+  let allHaveSyncTs = true;
+  for (const doc of remoteByDomain.values()) {
+    maxRemoteTs = Math.max(maxRemoteTs, getRemoteDocSyncTs(doc));
+    if (typeof doc.sync_ts !== 'number') {
+      allHaveSyncTs = false;
+    }
+  }
+  meta.lastRemoteMaxSyncTs = maxRemoteTs;
+  meta.supportsDeltaSyncTs = remoteByDomain.size === 0 || allHaveSyncTs;
+
   const localUpdates: Record<string, unknown> = {};
-  const domainsToPush: AccountSwitchPlan['domainsToPush'] = [];
+  const domainsToPush: DomainPushEntry[] = [];
   const pulledDomains: SyncDomain[] = [];
 
   // 1. Notes
@@ -813,7 +932,9 @@ export function buildIsolatedAccountSwitchPlan(
     const hash = computeDomainHash('notes', finalNotes);
 
     meta.domains.notes = { updatedAt, tombstones };
-    meta.lastSyncedHashes.notes = hash;
+    if (remoteNotes) {
+      meta.lastSyncedHashes.notes = hash;
+    }
     localUpdates.notes = finalNotes;
     localUpdates.activeNoteId = finalNotes[0]?.id || '';
     pulledDomains.push('notes');
@@ -829,6 +950,8 @@ export function buildIsolatedAccountSwitchPlan(
           item_updated_at: updatedAt,
           tombstones,
           updated_at: now,
+          sync_ts: now,
+          client_id: clientId,
         },
       });
     }
@@ -847,7 +970,9 @@ export function buildIsolatedAccountSwitchPlan(
     const hash = computeDomainHash('todos', finalLists);
 
     meta.domains.todos = { updatedAt, tombstones };
-    meta.lastSyncedHashes.todos = hash;
+    if (remoteLists) {
+      meta.lastSyncedHashes.todos = hash;
+    }
     localUpdates.todoLists = finalLists;
     localUpdates.activeTodoListId = finalLists[0]?.id || '';
     pulledDomains.push('todos');
@@ -863,6 +988,8 @@ export function buildIsolatedAccountSwitchPlan(
           item_updated_at: updatedAt,
           tombstones,
           updated_at: now,
+          sync_ts: now,
+          client_id: clientId,
         },
       });
     }
@@ -898,7 +1025,9 @@ export function buildIsolatedAccountSwitchPlan(
     const hash = computeDomainHash('kanbans', syncPayload);
 
     meta.domains.kanbans = { updatedAt, tombstones };
-    meta.lastSyncedHashes.kanbans = hash;
+    if (remoteBoards !== null && remoteTemplates !== null) {
+      meta.lastSyncedHashes.kanbans = hash;
+    }
     localUpdates.kanbans = defaultSystemTodosBoard
       ? [defaultSystemTodosBoard, ...finalBoards]
       : finalBoards;
@@ -917,6 +1046,8 @@ export function buildIsolatedAccountSwitchPlan(
           item_updated_at: updatedAt,
           tombstones,
           updated_at: now,
+          sync_ts: now,
+          client_id: clientId,
         },
       });
     }
@@ -934,7 +1065,9 @@ export function buildIsolatedAccountSwitchPlan(
     const hash = computeDomainHash('timers', finalTimers);
 
     meta.domains.timers = { updatedAt, tombstones };
-    meta.lastSyncedHashes.timers = hash;
+    if (remoteTimers !== null) {
+      meta.lastSyncedHashes.timers = hash;
+    }
     localUpdates.timers = finalTimers;
     pulledDomains.push('timers');
 
@@ -949,6 +1082,8 @@ export function buildIsolatedAccountSwitchPlan(
           item_updated_at: updatedAt,
           tombstones,
           updated_at: now,
+          sync_ts: now,
+          client_id: clientId,
         },
       });
     }
@@ -972,7 +1107,9 @@ export function buildIsolatedAccountSwitchPlan(
     const hash = computeDomainHash('preferences', finalPrefs);
 
     meta.domains.preferences = { updatedAt, tombstones: {} };
-    meta.lastSyncedHashes.preferences = hash;
+    if (remotePrefs) {
+      meta.lastSyncedHashes.preferences = hash;
+    }
     localUpdates.themeSettings = finalPrefs.themeSettings;
     localUpdates.isTabBarPinned = finalPrefs.isTabBarPinned;
     pulledDomains.push('preferences');
@@ -988,6 +1125,8 @@ export function buildIsolatedAccountSwitchPlan(
           item_updated_at: updatedAt,
           tombstones: {},
           updated_at: now,
+          sync_ts: now,
+          client_id: clientId,
         },
       });
     }
@@ -996,157 +1135,29 @@ export function buildIsolatedAccountSwitchPlan(
   return { localUpdates, meta, domainsToPush, pulledDomains };
 }
 
-export async function runBidirectionalSync(options: {
-  session: StoredAuthSession;
-  dirtyDomains?: Set<SyncDomain>;
-  onBeforeApplyRemote?: () => void;
-  onAfterApplyRemote?: () => void;
-}): Promise<BidirectionalSyncOutcome> {
-  const { session, dirtyDomains } = options;
+interface SingleDomainMergeOutput {
+  localUpdates: Record<string, unknown>;
+  localChanged: boolean;
+  pushEntry: DomainPushEntry | null;
+  hash: string;
+}
 
-  if (!isZenbaseConfigured(DEFAULT_ZENBASE_CONFIG)) {
-    return {
-      ok: false,
-      offline: false,
-      unauthorized: false,
-      error: 'Configuration Zenbase manquante.',
-      pulledDomains: [],
-      pushedDomains: [],
-    };
-  }
+function mergeSingleDomain(params: {
+  domain: SyncDomain;
+  localRaw: Record<string, unknown>;
+  meta: SyncMetaStore;
+  remoteDoc: RemoteSyncDomainDoc | undefined;
+  userId: string;
+  clientId: string;
+  now: number;
+}): SingleDomainMergeOutput {
+  const { domain, localRaw, meta, remoteDoc, userId, clientId, now } = params;
+  const localUpdates: Record<string, unknown> = {};
 
-  const client = createZenbaseClient(DEFAULT_ZENBASE_CONFIG, session.token);
-
-  // 1. Lire l'état local complet + métadonnées de synchro (propriétaire précédent inclus)
-  const localRaw = await chrome.storage.local.get([
-    ...SYNCED_STORAGE_KEYS,
-    SYNC_META_KEY,
-  ]);
-
-  const existingMeta = normalizeSyncMeta(localRaw[SYNC_META_KEY], null);
-  const isAccountSwitch = Boolean(
-    existingMeta.userId && existingMeta.userId !== session.user.id
-  );
-  const meta = isAccountSwitch
-    ? createEmptySyncMeta(session.user.id)
-    : existingMeta;
-  meta.userId = session.user.id;
-
-  // 2. Récupérer tous les domaines distants de l'utilisateur en 1 seule requête
-  const remoteRes = await client
-    .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
-    .where('user_id', '==', session.user.id)
-    .get();
-
-  if (remoteRes.error) {
-    if (isAuthErrorMessage(remoteRes.error)) {
-      return {
-        ok: false,
-        offline: false,
-        unauthorized: true,
-        error: 'Session expirée, veuillez vous reconnecter.',
-        pulledDomains: [],
-        pushedDomains: [],
-      };
-    }
-    const offline = isNetworkErrorMessage(remoteRes.error);
-    return {
-      ok: false,
-      offline,
-      unauthorized: false,
-      error: offline
-        ? 'Serveur Zenbase inaccessible (mode hors-ligne).'
-        : remoteRes.error,
-      pulledDomains: [],
-      pushedDomains: [],
-    };
-  }
-
-  const remoteByDomain = new Map<SyncDomain, RemoteSyncDomainDoc>();
-  for (const rawDoc of remoteRes.data || []) {
-    const parsed = parseRemoteDoc(rawDoc);
-    if (parsed) {
-      remoteByDomain.set(parsed.domain, parsed);
-    }
-  }
-
-  const now = Date.now();
-
-  // Changement vers un autre compte (Compte A -> Compte B) : isolation stricte sans fusion ni cache local par compte
-  if (isAccountSwitch) {
-    const plan = buildIsolatedAccountSwitchPlan(
-      session.user.id,
-      remoteByDomain,
-      now
-    );
-
-    options.onBeforeApplyRemote?.();
-    try {
-      await chrome.storage.local.set({
-        ...plan.localUpdates,
-        [SYNC_META_KEY]: plan.meta,
-      });
-    } finally {
-      options.onAfterApplyRemote?.();
-    }
-
-    const pushedDomains: SyncDomain[] = [];
-    for (const entry of plan.domainsToPush) {
-      const docId = `${session.user.id}__${entry.domain}`;
-      const upsertRes = await client
-        .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
-        .upsert(docId, entry.doc, true);
-
-      if (upsertRes.error) {
-        if (isAuthErrorMessage(upsertRes.error)) {
-          return {
-            ok: false,
-            offline: false,
-            unauthorized: true,
-            error: 'Session expirée, veuillez vous reconnecter.',
-            pulledDomains: plan.pulledDomains,
-            pushedDomains,
-          };
-        }
-        const offline = isNetworkErrorMessage(upsertRes.error);
-        return {
-          ok: false,
-          offline,
-          unauthorized: false,
-          error: offline
-            ? 'Serveur Zenbase inaccessible (mode hors-ligne).'
-            : upsertRes.error,
-          pulledDomains: plan.pulledDomains,
-          pushedDomains,
-        };
-      }
-      pushedDomains.push(entry.domain);
-    }
-
-    return {
-      ok: true,
-      offline: false,
-      unauthorized: false,
-      error: null,
-      pulledDomains: plan.pulledDomains,
-      pushedDomains,
-    };
-  }
-
-  const localUpdatesToWrite: Record<string, unknown> = {};
-  const domainsToPush: Array<{
-    domain: SyncDomain;
-    doc: RemoteSyncDomainDoc;
-    hash: string;
-  }> = [];
-  const pulledDomains: SyncDomain[] = [];
-
-  // --- DOMAINE 1 : NOTES ---
-  {
+  if (domain === 'notes') {
     const localNotes: NoteItem[] = Array.isArray(localRaw.notes)
       ? (localRaw.notes as NoteItem[])
       : DEFAULT_NOTES;
-    const remoteDoc = remoteByDomain.get('notes');
     const remoteNotes = Array.isArray(remoteDoc?.payload)
       ? (remoteDoc.payload as NoteItem[])
       : null;
@@ -1170,34 +1181,38 @@ export async function runBidirectionalSync(options: {
       tombstones: merged.tombstones,
     };
     const hash = computeDomainHash('notes', finalNotes);
-    meta.lastSyncedHashes.notes = hash;
 
     if (merged.localChanged) {
-      localUpdatesToWrite.notes = finalNotes;
-      pulledDomains.push('notes');
+      localUpdates.notes = finalNotes;
     }
-    if (merged.remoteNeedsPush || dirtyDomains?.has('notes')) {
-      domainsToPush.push({
-        domain: 'notes',
-        hash,
-        doc: {
-          user_id: session.user.id,
-          domain: 'notes',
-          payload: finalNotes,
-          item_updated_at: merged.updatedAt,
-          tombstones: merged.tombstones,
-          updated_at: now,
-        },
-      });
-    }
+
+    return {
+      localUpdates,
+      localChanged: merged.localChanged,
+      hash,
+      pushEntry: merged.remoteNeedsPush
+        ? {
+            domain: 'notes',
+            hash,
+            doc: {
+              user_id: userId,
+              domain: 'notes',
+              payload: finalNotes,
+              item_updated_at: merged.updatedAt,
+              tombstones: merged.tombstones,
+              updated_at: now,
+              sync_ts: now,
+              client_id: clientId,
+            },
+          }
+        : null,
+    };
   }
 
-  // --- DOMAINE 2 : TODOS ---
-  {
+  if (domain === 'todos') {
     const localLists: TodoList[] = Array.isArray(localRaw.todoLists)
       ? (localRaw.todoLists as TodoList[])
       : DEFAULT_TODO_LISTS;
-    const remoteDoc = remoteByDomain.get('todos');
     const remoteLists = Array.isArray(remoteDoc?.payload)
       ? (remoteDoc.payload as TodoList[])
       : null;
@@ -1215,30 +1230,35 @@ export async function runBidirectionalSync(options: {
       tombstones: merged.tombstones,
     };
     const hash = computeDomainHash('todos', merged.merged);
-    meta.lastSyncedHashes.todos = hash;
 
     if (merged.localChanged) {
-      localUpdatesToWrite.todoLists = merged.merged;
-      pulledDomains.push('todos');
+      localUpdates.todoLists = merged.merged;
     }
-    if (merged.remoteNeedsPush || dirtyDomains?.has('todos')) {
-      domainsToPush.push({
-        domain: 'todos',
-        hash,
-        doc: {
-          user_id: session.user.id,
-          domain: 'todos',
-          payload: merged.merged,
-          item_updated_at: merged.updatedAt,
-          tombstones: merged.tombstones,
-          updated_at: now,
-        },
-      });
-    }
+
+    return {
+      localUpdates,
+      localChanged: merged.localChanged,
+      hash,
+      pushEntry: merged.remoteNeedsPush
+        ? {
+            domain: 'todos',
+            hash,
+            doc: {
+              user_id: userId,
+              domain: 'todos',
+              payload: merged.merged,
+              item_updated_at: merged.updatedAt,
+              tombstones: merged.tombstones,
+              updated_at: now,
+              sync_ts: now,
+              client_id: clientId,
+            },
+          }
+        : null,
+    };
   }
 
-  // --- DOMAINE 3 : KANBANS & MODÈLES ---
-  {
+  if (domain === 'kanbans') {
     const rawLocalKanbans: KanbanBoard[] = Array.isArray(localRaw.kanbans)
       ? (localRaw.kanbans as KanbanBoard[])
       : DEFAULT_KANBANS;
@@ -1252,7 +1272,6 @@ export async function runBidirectionalSync(options: {
       ? (localRaw.kanbanTemplates as KanbanTemplate[])
       : DEFAULT_KANBAN_TEMPLATES;
 
-    const remoteDoc = remoteByDomain.get('kanbans');
     const remotePayload =
       remoteDoc?.payload && typeof remoteDoc.payload === 'object'
         ? (remoteDoc.payload as {
@@ -1306,48 +1325,51 @@ export async function runBidirectionalSync(options: {
       tombstones: combinedTombstones,
     };
     const hash = computeDomainHash('kanbans', syncPayload);
-    meta.lastSyncedHashes.kanbans = hash;
 
     if (mergedBoards.localChanged) {
-      localUpdatesToWrite.kanbans = systemTodosBoard
+      localUpdates.kanbans = systemTodosBoard
         ? [systemTodosBoard, ...mergedBoards.merged]
         : mergedBoards.merged;
     }
     if (mergedTemplates.localChanged) {
-      localUpdatesToWrite.kanbanTemplates = finalTemplates;
+      localUpdates.kanbanTemplates = finalTemplates;
     }
-    if (mergedBoards.localChanged || mergedTemplates.localChanged) {
-      pulledDomains.push('kanbans');
-    }
-    if (
-      mergedBoards.remoteNeedsPush ||
-      mergedTemplates.remoteNeedsPush ||
-      dirtyDomains?.has('kanbans')
-    ) {
-      domainsToPush.push({
-        domain: 'kanbans',
-        hash,
-        doc: {
-          user_id: session.user.id,
-          domain: 'kanbans',
-          payload: syncPayload,
-          item_updated_at: combinedUpdatedAt,
-          tombstones: combinedTombstones,
-          updated_at: now,
-        },
-      });
-    }
+
+    const localChanged =
+      mergedBoards.localChanged || mergedTemplates.localChanged;
+    const remoteNeedsPush =
+      mergedBoards.remoteNeedsPush || mergedTemplates.remoteNeedsPush;
+
+    return {
+      localUpdates,
+      localChanged,
+      hash,
+      pushEntry: remoteNeedsPush
+        ? {
+            domain: 'kanbans',
+            hash,
+            doc: {
+              user_id: userId,
+              domain: 'kanbans',
+              payload: syncPayload,
+              item_updated_at: combinedUpdatedAt,
+              tombstones: combinedTombstones,
+              updated_at: now,
+              sync_ts: now,
+              client_id: clientId,
+            },
+          }
+        : null,
+    };
   }
 
-  // --- DOMAINE 4 : TIMERS ENREGISTRÉS (HORS ÉPHÉMÈRES) ---
-  {
+  if (domain === 'timers') {
     const rawLocalTimers: TimerItem[] = Array.isArray(localRaw.timers)
       ? (localRaw.timers as TimerItem[])
       : DEFAULT_TIMERS;
     const localTempTimers = rawLocalTimers.filter((t) => t && t.isTemporary);
     const localSavedTimers = filterSyncableTimers(rawLocalTimers);
 
-    const remoteDoc = remoteByDomain.get('timers');
     const remoteTimers = Array.isArray(remoteDoc?.payload)
       ? filterSyncableTimers(remoteDoc.payload as TimerItem[])
       : null;
@@ -1360,7 +1382,6 @@ export async function runBidirectionalSync(options: {
       remoteTombstones: remoteDoc?.tombstones || {},
     });
 
-    // Ré-attache l'état `ringing` local sur les minuteurs enregistrés qui sonnent actuellement
     const localRingingIds = new Set(
       rawLocalTimers.filter((t) => t.ringing).map((t) => t.id)
     );
@@ -1373,80 +1394,677 @@ export async function runBidirectionalSync(options: {
       tombstones: merged.tombstones,
     };
     const hash = computeDomainHash('timers', merged.merged);
-    meta.lastSyncedHashes.timers = hash;
 
     if (merged.localChanged) {
-      localUpdatesToWrite.timers = [...finalSavedTimers, ...localTempTimers];
-      pulledDomains.push('timers');
+      localUpdates.timers = [...finalSavedTimers, ...localTempTimers];
     }
-    if (merged.remoteNeedsPush || dirtyDomains?.has('timers')) {
-      domainsToPush.push({
-        domain: 'timers',
-        hash,
-        doc: {
-          user_id: session.user.id,
-          domain: 'timers',
-          payload: merged.merged,
-          item_updated_at: merged.updatedAt,
-          tombstones: merged.tombstones,
-          updated_at: now,
-        },
-      });
-    }
+
+    return {
+      localUpdates,
+      localChanged: merged.localChanged,
+      hash,
+      pushEntry: merged.remoteNeedsPush
+        ? {
+            domain: 'timers',
+            hash,
+            doc: {
+              user_id: userId,
+              domain: 'timers',
+              payload: merged.merged,
+              item_updated_at: merged.updatedAt,
+              tombstones: merged.tombstones,
+              updated_at: now,
+              sync_ts: now,
+              client_id: clientId,
+            },
+          }
+        : null,
+    };
   }
 
-  // --- DOMAINE 5 : PRÉFÉRENCES UI ---
-  {
-    const localPrefs: SyncPreferencesPayload = {
+  // preferences
+  const localPrefs: SyncPreferencesPayload = {
+    themeSettings:
+      (localRaw.themeSettings as ThemeSettings) || DEFAULT_THEME_SETTINGS,
+    isTabBarPinned:
+      typeof localRaw.isTabBarPinned === 'boolean'
+        ? (localRaw.isTabBarPinned as boolean)
+        : true,
+  };
+  const remotePrefs =
+    remoteDoc?.payload && typeof remoteDoc.payload === 'object'
+      ? (remoteDoc.payload as SyncPreferencesPayload)
+      : null;
+
+  const merged = mergePreferencesSmart(
+    localPrefs,
+    meta.domains.preferences,
+    remotePrefs,
+    remoteDoc?.item_updated_at || {}
+  );
+
+  meta.domains.preferences = {
+    updatedAt: merged.updatedAt,
+    tombstones: {},
+  };
+  const hash = computeDomainHash('preferences', merged.merged);
+
+  if (merged.localChanged) {
+    localUpdates.themeSettings = merged.merged.themeSettings;
+    localUpdates.isTabBarPinned = merged.merged.isTabBarPinned;
+  }
+
+  return {
+    localUpdates,
+    localChanged: merged.localChanged,
+    hash,
+    pushEntry: merged.remoteNeedsPush
+      ? {
+          domain: 'preferences',
+          hash,
+          doc: {
+            user_id: userId,
+            domain: 'preferences',
+            payload: merged.merged,
+            item_updated_at: merged.updatedAt,
+            tombstones: {},
+            updated_at: now,
+            sync_ts: now,
+            client_id: clientId,
+          },
+        }
+      : null,
+  };
+}
+
+/**
+ * Construit une entrée de push directe depuis l'état local pour un domaine marqué dirty
+ * sans nécessiter de requête GET préalable. Retourne `null` si le hash est déjà synchronisé.
+ */
+function buildLocalDomainPushEntry(params: {
+  domain: SyncDomain;
+  localRaw: Record<string, unknown>;
+  meta: SyncMetaStore;
+  userId: string;
+  clientId: string;
+  now: number;
+}): DomainPushEntry | null {
+  const { domain, localRaw, meta, userId, clientId, now } = params;
+  const dm = meta.domains[domain];
+  const tombstones =
+    domain === 'preferences' ? {} : pruneTombstones(dm.tombstones, now);
+
+  let payload: unknown;
+  if (domain === 'notes') {
+    const localNotes: NoteItem[] = Array.isArray(localRaw.notes)
+      ? (localRaw.notes as NoteItem[])
+      : DEFAULT_NOTES;
+    payload = localNotes.length > 0 ? localNotes : DEFAULT_NOTES;
+  } else if (domain === 'todos') {
+    const localLists: TodoList[] = Array.isArray(localRaw.todoLists)
+      ? (localRaw.todoLists as TodoList[])
+      : DEFAULT_TODO_LISTS;
+    payload = localLists.length > 0 ? localLists : DEFAULT_TODO_LISTS;
+  } else if (domain === 'kanbans') {
+    const rawLocalKanbans: KanbanBoard[] = Array.isArray(localRaw.kanbans)
+      ? (localRaw.kanbans as KanbanBoard[])
+      : DEFAULT_KANBANS;
+    const localTemplates: KanbanTemplate[] = Array.isArray(
+      localRaw.kanbanTemplates
+    )
+      ? (localRaw.kanbanTemplates as KanbanTemplate[])
+      : DEFAULT_KANBAN_TEMPLATES;
+    payload = {
+      boards: filterSyncableKanbans(rawLocalKanbans),
+      templates:
+        localTemplates.length > 0 ? localTemplates : DEFAULT_KANBAN_TEMPLATES,
+    };
+  } else if (domain === 'timers') {
+    const rawLocalTimers: TimerItem[] = Array.isArray(localRaw.timers)
+      ? (localRaw.timers as TimerItem[])
+      : DEFAULT_TIMERS;
+    payload = filterSyncableTimers(rawLocalTimers);
+  } else {
+    payload = {
       themeSettings:
         (localRaw.themeSettings as ThemeSettings) || DEFAULT_THEME_SETTINGS,
       isTabBarPinned:
         typeof localRaw.isTabBarPinned === 'boolean'
           ? (localRaw.isTabBarPinned as boolean)
           : true,
+    } satisfies SyncPreferencesPayload;
+  }
+
+  const hash = computeDomainHash(domain, payload);
+  if (meta.lastSyncedHashes[domain] === hash) {
+    return null;
+  }
+
+  return {
+    domain,
+    hash,
+    doc: {
+      user_id: userId,
+      domain,
+      payload,
+      item_updated_at: dm.updatedAt,
+      tombstones,
+      updated_at: now,
+      sync_ts: now,
+      client_id: clientId,
+    },
+  };
+}
+
+async function pushDomainEntriesParallel(params: {
+  client: ReturnType<typeof getSharedZenbaseClient>;
+  userId: string;
+  entries: DomainPushEntry[];
+}): Promise<{
+  pushedDomains: SyncDomain[];
+  pushedHashes: Partial<Record<SyncDomain, string>>;
+  pushedMaxSyncTs: number;
+  unauthorized: boolean;
+  offline: boolean;
+  error: string | null;
+}> {
+  const { client, userId, entries } = params;
+  if (entries.length === 0) {
+    return {
+      pushedDomains: [],
+      pushedHashes: {},
+      pushedMaxSyncTs: 0,
+      unauthorized: false,
+      offline: false,
+      error: null,
     };
-    const remoteDoc = remoteByDomain.get('preferences');
-    const remotePrefs =
-      remoteDoc?.payload && typeof remoteDoc.payload === 'object'
-        ? (remoteDoc.payload as SyncPreferencesPayload)
-        : null;
+  }
 
-    const merged = mergePreferencesSmart(
-      localPrefs,
-      meta.domains.preferences,
-      remotePrefs,
-      remoteDoc?.item_updated_at || {}
-    );
+  const results = await Promise.all(
+    entries.map(async (entry) => {
+      const docId = `${userId}__${entry.domain}`;
+      const upsertRes = await client
+        .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
+        .upsert(docId, entry.doc, true);
+      return { entry, upsertRes };
+    })
+  );
 
-    meta.domains.preferences = {
-      updatedAt: merged.updatedAt,
-      tombstones: {},
-    };
-    const hash = computeDomainHash('preferences', merged.merged);
-    meta.lastSyncedHashes.preferences = hash;
+  const pushedDomains: SyncDomain[] = [];
+  const pushedHashes: Partial<Record<SyncDomain, string>> = {};
+  let pushedMaxSyncTs = 0;
+  let firstError: string | null = null;
+  let unauthorized = false;
+  let offline = false;
 
-    if (merged.localChanged) {
-      localUpdatesToWrite.themeSettings = merged.merged.themeSettings;
-      localUpdatesToWrite.isTabBarPinned = merged.merged.isTabBarPinned;
-      pulledDomains.push('preferences');
+  for (const { entry, upsertRes } of results) {
+    if (upsertRes.error) {
+      if (!firstError) {
+        firstError = upsertRes.error;
+      }
+      if (isAuthErrorMessage(upsertRes.error)) {
+        unauthorized = true;
+      } else if (isNetworkErrorMessage(upsertRes.error)) {
+        offline = true;
+      }
+      continue;
     }
-    if (merged.remoteNeedsPush || dirtyDomains?.has('preferences')) {
-      domainsToPush.push({
-        domain: 'preferences',
-        hash,
-        doc: {
-          user_id: session.user.id,
-          domain: 'preferences',
-          payload: merged.merged,
-          item_updated_at: merged.updatedAt,
-          tombstones: {},
-          updated_at: now,
-        },
+    pushedDomains.push(entry.domain);
+    pushedHashes[entry.domain] = entry.hash;
+    pushedMaxSyncTs = Math.max(
+      pushedMaxSyncTs,
+      entry.doc.sync_ts || entry.doc.updated_at || 0
+    );
+  }
+
+  return {
+    pushedDomains,
+    pushedHashes,
+    pushedMaxSyncTs,
+    unauthorized,
+    offline,
+    error: unauthorized
+      ? 'Session expirée, veuillez vous reconnecter.'
+      : offline
+      ? 'Serveur Zenbase inaccessible (mode hors-ligne).'
+      : firstError,
+  };
+}
+
+/**
+ * Applique directement un événement Realtime Zenbase (`record.created` / `record.updated`)
+ * sur le domaine concerné sans effectuer de requête HTTP GET supplémentaire.
+ */
+export async function applyRealtimeRemoteDoc(options: {
+  session: StoredAuthSession;
+  rawRecord: unknown;
+  onBeforeApplyRemote?: () => void;
+  onAfterApplyRemote?: () => void;
+}): Promise<{
+  applied: boolean;
+  ignoredEcho: boolean;
+  needsPush: boolean;
+  domain: SyncDomain | null;
+}> {
+  const parsed = parseRemoteDoc(options.rawRecord);
+  if (!parsed || parsed.user_id !== options.session.user.id) {
+    return {
+      applied: false,
+      ignoredEcho: true,
+      needsPush: false,
+      domain: null,
+    };
+  }
+
+  const clientId = await getOrCreateSyncClientId();
+  const domainKeys = domainToStorageKeys(parsed.domain);
+  const localRaw = await chrome.storage.local.get([
+    ...domainKeys,
+    SYNC_META_KEY,
+  ]);
+  const meta = normalizeSyncMeta(localRaw[SYNC_META_KEY], options.session.user.id);
+
+  // Ne pas fusionner un événement d'un autre compte si le switch initial n'est pas terminé
+  if (meta.userId && meta.userId !== options.session.user.id) {
+    return {
+      applied: false,
+      ignoredEcho: true,
+      needsPush: false,
+      domain: parsed.domain,
+    };
+  }
+  meta.userId = options.session.user.id;
+
+  const incomingSyncTs = getRemoteDocSyncTs(parsed);
+  const incomingHash = computeDomainHash(parsed.domain, parsed.payload);
+
+  // Écho de notre propre push : ignorer immédiatement (0 écriture, 0 requête)
+  if (
+    parsed.client_id === clientId &&
+    meta.lastSyncedHashes[parsed.domain] === incomingHash
+  ) {
+    if (incomingSyncTs > meta.lastRemoteMaxSyncTs) {
+      meta.lastRemoteMaxSyncTs = incomingSyncTs;
+      await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+    }
+    return {
+      applied: false,
+      ignoredEcho: true,
+      needsPush: false,
+      domain: parsed.domain,
+    };
+  }
+
+  const now = Date.now();
+  const merged = mergeSingleDomain({
+    domain: parsed.domain,
+    localRaw,
+    meta,
+    remoteDoc: parsed,
+    userId: options.session.user.id,
+    clientId,
+    now,
+  });
+
+  if (incomingSyncTs > meta.lastRemoteMaxSyncTs) {
+    meta.lastRemoteMaxSyncTs = incomingSyncTs;
+  }
+  meta.lastPullAt = now;
+  if (!merged.pushEntry) {
+    meta.lastSyncedHashes[parsed.domain] = merged.hash;
+  }
+
+  if (Object.keys(merged.localUpdates).length > 0) {
+    options.onBeforeApplyRemote?.();
+    try {
+      await chrome.storage.local.set({
+        ...merged.localUpdates,
+        [SYNC_META_KEY]: meta,
       });
+    } finally {
+      options.onAfterApplyRemote?.();
+    }
+  } else {
+    await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+  }
+
+  return {
+    applied: merged.localChanged,
+    ignoredEcho: false,
+    needsPush: Boolean(merged.pushEntry),
+    domain: parsed.domain,
+  };
+}
+
+export async function runBidirectionalSync(options: {
+  session: StoredAuthSession;
+  dirtyDomains?: Set<SyncDomain>;
+  mode?: 'auto' | 'full' | 'delta' | 'push_only';
+  realtimeConnected?: boolean;
+  pullCacheTtlMs?: number;
+  fullReconcileIntervalMs?: number;
+  onBeforeApplyRemote?: () => void;
+  onAfterApplyRemote?: () => void;
+}): Promise<BidirectionalSyncOutcome> {
+  const {
+    session,
+    dirtyDomains,
+    mode = 'auto',
+    realtimeConnected = false,
+    pullCacheTtlMs = DEFAULT_PULL_CACHE_TTL_MS,
+    fullReconcileIntervalMs = DEFAULT_FULL_RECONCILE_INTERVAL_MS,
+  } = options;
+
+  if (!isZenbaseConfigured(DEFAULT_ZENBASE_CONFIG)) {
+    return {
+      ok: false,
+      offline: false,
+      unauthorized: false,
+      error: 'Configuration Zenbase manquante.',
+      pulledDomains: [],
+      pushedDomains: [],
+    };
+  }
+
+  const client = getSharedZenbaseClient(DEFAULT_ZENBASE_CONFIG, session.token);
+  const clientId = await getOrCreateSyncClientId();
+
+  // 1. Lire l'état local + métadonnées de synchro
+  const localRaw = await chrome.storage.local.get([
+    ...SYNCED_STORAGE_KEYS,
+    SYNC_META_KEY,
+  ]);
+
+  const existingMeta = normalizeSyncMeta(localRaw[SYNC_META_KEY], null);
+  const isAccountSwitch = Boolean(
+    existingMeta.userId && existingMeta.userId !== session.user.id
+  );
+  const meta = isAccountSwitch
+    ? createEmptySyncMeta(session.user.id)
+    : existingMeta;
+  meta.userId = session.user.id;
+
+  const now = Date.now();
+  const effectiveDirty = new Set<SyncDomain>([
+    ...meta.pendingDirtyDomains,
+    ...(dirtyDomains ? Array.from(dirtyDomains) : []),
+  ]);
+
+  const hasBaseline = meta.lastFullPullAt > 0;
+  const pullCacheFresh =
+    hasBaseline && now - meta.lastPullAt < pullCacheTtlMs;
+
+  // 2A. Voie rapide PUSH-ONLY (0 requête GET) :
+  // Utilisée pour les éditions locales quand Realtime est actif ou que le cache de pull est frais.
+  const shouldUsePushOnly =
+    !isAccountSwitch &&
+    hasBaseline &&
+    (mode === 'push_only' ||
+      (mode === 'auto' &&
+        effectiveDirty.size > 0 &&
+        (realtimeConnected || pullCacheFresh)));
+
+  if (shouldUsePushOnly) {
+    const entriesToPush: DomainPushEntry[] = [];
+    for (const domain of effectiveDirty) {
+      const entry = buildLocalDomainPushEntry({
+        domain,
+        localRaw,
+        meta,
+        userId: session.user.id,
+        clientId,
+        now,
+      });
+      if (entry) {
+        entriesToPush.push(entry);
+      }
+    }
+
+    if (entriesToPush.length === 0) {
+      if (meta.pendingDirtyDomains.length > 0) {
+        meta.pendingDirtyDomains = [];
+        await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+      }
+      return {
+        ok: true,
+        offline: false,
+        unauthorized: false,
+        error: null,
+        pulledDomains: [],
+        pushedDomains: [],
+        strategy: 'noop',
+      };
+    }
+
+    const pushOutcome = await pushDomainEntriesParallel({
+      client,
+      userId: session.user.id,
+      entries: entriesToPush,
+    });
+
+    for (const d of pushOutcome.pushedDomains) {
+      const hash = pushOutcome.pushedHashes[d];
+      if (hash) {
+        meta.lastSyncedHashes[d] = hash;
+      }
+      effectiveDirty.delete(d);
+    }
+    if (pushOutcome.pushedMaxSyncTs > meta.lastRemoteMaxSyncTs) {
+      meta.lastRemoteMaxSyncTs = pushOutcome.pushedMaxSyncTs;
+    }
+    meta.pendingDirtyDomains = Array.from(effectiveDirty);
+    await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+
+    if (pushOutcome.error) {
+      return {
+        ok: false,
+        offline: pushOutcome.offline,
+        unauthorized: pushOutcome.unauthorized,
+        error: pushOutcome.error,
+        pulledDomains: [],
+        pushedDomains: pushOutcome.pushedDomains,
+        strategy: 'push_only',
+      };
+    }
+
+    return {
+      ok: true,
+      offline: false,
+      unauthorized: false,
+      error: null,
+      pulledDomains: [],
+      pushedDomains: pushOutcome.pushedDomains,
+      strategy: 'push_only',
+    };
+  }
+
+  // 2B. Choix entre Pull Incrémental (Delta) et Pull Complet (Réconciliation)
+  const needsFullPull =
+    isAccountSwitch ||
+    mode === 'full' ||
+    !hasBaseline ||
+    meta.lastRemoteMaxSyncTs <= 0 ||
+    now - meta.lastFullPullAt > fullReconcileIntervalMs;
+
+  const queryBuilder = client
+    .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
+    .where('user_id', '==', session.user.id);
+
+  if (!needsFullPull) {
+    const cursorField = meta.supportsDeltaSyncTs ? 'sync_ts' : 'updated_at';
+    const cursorValue = Math.max(0, meta.lastRemoteMaxSyncTs - DELTA_PULL_SKEW_MS);
+    queryBuilder.where(cursorField, '>', cursorValue);
+  }
+
+  const remoteRes = await queryBuilder.get();
+
+  if (remoteRes.error) {
+    if (isAuthErrorMessage(remoteRes.error)) {
+      return {
+        ok: false,
+        offline: false,
+        unauthorized: true,
+        error: 'Session expirée, veuillez vous reconnecter.',
+        pulledDomains: [],
+        pushedDomains: [],
+      };
+    }
+    const offline = isNetworkErrorMessage(remoteRes.error);
+    return {
+      ok: false,
+      offline,
+      unauthorized: false,
+      error: offline
+        ? 'Serveur Zenbase inaccessible (mode hors-ligne).'
+        : remoteRes.error,
+      pulledDomains: [],
+      pushedDomains: [],
+    };
+  }
+
+  const remoteByDomain = new Map<SyncDomain, RemoteSyncDomainDoc>();
+  let observedMaxSyncTs = meta.lastRemoteMaxSyncTs;
+  let allReturnedHaveSyncTs = true;
+  for (const rawDoc of remoteRes.data || []) {
+    const parsed = parseRemoteDoc(rawDoc);
+    if (parsed) {
+      remoteByDomain.set(parsed.domain, parsed);
+      observedMaxSyncTs = Math.max(observedMaxSyncTs, getRemoteDocSyncTs(parsed));
+      if (typeof parsed.sync_ts !== 'number') {
+        allReturnedHaveSyncTs = false;
+      }
     }
   }
 
-  // 3. Appliquer les données fusionnées en local (sans déclencher de boucle push)
+  // Changement vers un autre compte (Compte A -> Compte B) : isolation stricte sans fusion ni cache local par compte
+  if (isAccountSwitch) {
+    const plan = buildIsolatedAccountSwitchPlan(
+      session.user.id,
+      remoteByDomain,
+      now,
+      clientId
+    );
+
+    options.onBeforeApplyRemote?.();
+    try {
+      await chrome.storage.local.set({
+        ...plan.localUpdates,
+        [SYNC_META_KEY]: plan.meta,
+      });
+    } finally {
+      options.onAfterApplyRemote?.();
+    }
+
+    const pushOutcome = await pushDomainEntriesParallel({
+      client,
+      userId: session.user.id,
+      entries: plan.domainsToPush,
+    });
+
+    if (pushOutcome.pushedDomains.length > 0) {
+      for (const d of pushOutcome.pushedDomains) {
+        const hash = pushOutcome.pushedHashes[d];
+        if (hash) {
+          plan.meta.lastSyncedHashes[d] = hash;
+        }
+      }
+      if (pushOutcome.pushedMaxSyncTs > plan.meta.lastRemoteMaxSyncTs) {
+        plan.meta.lastRemoteMaxSyncTs = pushOutcome.pushedMaxSyncTs;
+      }
+      await chrome.storage.local.set({ [SYNC_META_KEY]: plan.meta });
+    }
+
+    if (pushOutcome.error) {
+      return {
+        ok: false,
+        offline: pushOutcome.offline,
+        unauthorized: pushOutcome.unauthorized,
+        error: pushOutcome.error,
+        pulledDomains: plan.pulledDomains,
+        pushedDomains: pushOutcome.pushedDomains,
+        strategy: 'account_switch',
+      };
+    }
+
+    return {
+      ok: true,
+      offline: false,
+      unauthorized: false,
+      error: null,
+      pulledDomains: plan.pulledDomains,
+      pushedDomains: pushOutcome.pushedDomains,
+      strategy: 'account_switch',
+    };
+  }
+
+  const localUpdatesToWrite: Record<string, unknown> = {};
+  const domainsToPush: DomainPushEntry[] = [];
+  const pulledDomains: SyncDomain[] = [];
+
+  // 3. Fusionner uniquement les domaines pertinents :
+  // - Pull complet : les 5 domaines
+  // - Pull delta : uniquement les domaines renvoyés par le serveur + les domaines dirty locaux
+  const domainsToProcess: SyncDomain[] = needsFullPull
+    ? ALL_SYNC_DOMAINS
+    : ALL_SYNC_DOMAINS.filter(
+        (d) => remoteByDomain.has(d) || effectiveDirty.has(d)
+      );
+
+  for (const domain of domainsToProcess) {
+    const remoteDoc = remoteByDomain.get(domain);
+
+    if (!needsFullPull && !remoteDoc) {
+      // En mode delta, l'absence du domaine dans la réponse signifie qu'il n'a pas changé à distance.
+      // S'il est dirty en local, on prépare un push direct uniquement si son hash a réellement changé.
+      if (effectiveDirty.has(domain)) {
+        const entry = buildLocalDomainPushEntry({
+          domain,
+          localRaw,
+          meta,
+          userId: session.user.id,
+          clientId,
+          now,
+        });
+        if (entry) {
+          domainsToPush.push(entry);
+        } else {
+          effectiveDirty.delete(domain);
+        }
+      }
+      continue;
+    }
+
+    const merged = mergeSingleDomain({
+      domain,
+      localRaw,
+      meta,
+      remoteDoc,
+      userId: session.user.id,
+      clientId,
+      now,
+    });
+
+    Object.assign(localUpdatesToWrite, merged.localUpdates);
+    if (merged.localChanged) {
+      pulledDomains.push(domain);
+    }
+    if (merged.pushEntry) {
+      domainsToPush.push(merged.pushEntry);
+    } else {
+      meta.lastSyncedHashes[domain] = merged.hash;
+      effectiveDirty.delete(domain);
+    }
+  }
+
+  meta.lastPullAt = now;
+  if (needsFullPull) {
+    meta.lastFullPullAt = now;
+    meta.supportsDeltaSyncTs =
+      remoteByDomain.size === 0 || allReturnedHaveSyncTs;
+  }
+  meta.lastRemoteMaxSyncTs = observedMaxSyncTs;
+
+  // 4. Appliquer les données fusionnées en local (sans déclencher de boucle push)
   if (Object.keys(localUpdatesToWrite).length > 0) {
     options.onBeforeApplyRemote?.();
     try {
@@ -1461,39 +2079,36 @@ export async function runBidirectionalSync(options: {
     await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
   }
 
-  // 4. Pousser uniquement les domaines modifiés / divergents vers Zenbase
-  const pushedDomains: SyncDomain[] = [];
-  for (const entry of domainsToPush) {
-    const docId = `${session.user.id}__${entry.domain}`;
-    const upsertRes = await client
-      .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
-      .upsert(docId, entry.doc, true);
+  // 5. Pousser en parallèle uniquement les domaines modifiés / divergents vers Zenbase
+  const pushOutcome = await pushDomainEntriesParallel({
+    client,
+    userId: session.user.id,
+    entries: domainsToPush,
+  });
 
-    if (upsertRes.error) {
-      if (isAuthErrorMessage(upsertRes.error)) {
-        return {
-          ok: false,
-          offline: false,
-          unauthorized: true,
-          error: 'Session expirée, veuillez vous reconnecter.',
-          pulledDomains,
-          pushedDomains,
-        };
-      }
-      const offline = isNetworkErrorMessage(upsertRes.error);
-      return {
-        ok: false,
-        offline,
-        unauthorized: false,
-        error: offline
-          ? 'Serveur Zenbase inaccessible (mode hors-ligne).'
-          : upsertRes.error,
-        pulledDomains,
-        pushedDomains,
-      };
+  for (const d of pushOutcome.pushedDomains) {
+    const hash = pushOutcome.pushedHashes[d];
+    if (hash) {
+      meta.lastSyncedHashes[d] = hash;
     }
+    effectiveDirty.delete(d);
+  }
+  if (pushOutcome.pushedMaxSyncTs > meta.lastRemoteMaxSyncTs) {
+    meta.lastRemoteMaxSyncTs = pushOutcome.pushedMaxSyncTs;
+  }
+  meta.pendingDirtyDomains = Array.from(effectiveDirty);
+  await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
 
-    pushedDomains.push(entry.domain);
+  if (pushOutcome.error) {
+    return {
+      ok: false,
+      offline: pushOutcome.offline,
+      unauthorized: pushOutcome.unauthorized,
+      error: pushOutcome.error,
+      pulledDomains,
+      pushedDomains: pushOutcome.pushedDomains,
+      strategy: needsFullPull ? 'full' : 'delta',
+    };
   }
 
   return {
@@ -1502,7 +2117,8 @@ export async function runBidirectionalSync(options: {
     unauthorized: false,
     error: null,
     pulledDomains,
-    pushedDomains,
+    pushedDomains: pushOutcome.pushedDomains,
+    strategy: needsFullPull ? 'full' : 'delta',
   };
 }
 

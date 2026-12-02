@@ -73,6 +73,7 @@ import {
 import { useChromeStorage } from '../shared/useChromeStorage';
 import { useClickOutside } from '../shared/useClickOutside';
 import { CHROME_ACCENTS, useTheme } from '../shared/useTheme';
+import { useSyncUiPresence } from '../shared/useSyncUiPresence';
 import {
   detectIsChromeSidePanel,
   formatSeconds,
@@ -281,6 +282,7 @@ export const SidePanelApp: React.FC = () => {
   const taskContextMenuRef = useRef<HTMLDivElement | null>(null);
 
   const { themeSettings, setMode, setAccent } = useTheme();
+  useSyncUiPresence();
 
   const [todoLists, setTodoLists] = useChromeStorage<TodoList[]>(
     'todoLists',
@@ -342,7 +344,7 @@ export const SidePanelApp: React.FC = () => {
     setAvatarImgFailed(false);
   }, [authSession?.profile?.avatar_url]);
 
-  // Vérification silencieuse de la session Zenbase + synchro pull à l'ouverture
+  // Vérification silencieuse de la session Zenbase (mise en cache 10 min ; la synchro pull est pilotée par useSyncUiPresence)
   useEffect(() => {
     if (!authSessionLoaded || !authSession?.token) return;
     if (authVerifiedTokenRef.current === authSession.token) return;
@@ -354,13 +356,8 @@ export const SidePanelApp: React.FC = () => {
         if (cancelled) return;
         if (res.unauthorized) {
           setAuthSession(null);
-        } else if (res.session && !res.unreachable) {
+        } else if (res.session && !res.unreachable && res.changed) {
           setAuthSession(res.session);
-          if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-            chrome.runtime
-              .sendMessage({ type: 'ZENBASE_SYNC_NOW', manual: false })
-              .catch(() => {});
-          }
         }
       }
     );

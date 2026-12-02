@@ -240,6 +240,8 @@ export interface ZenbaseSyncState {
   lastError: string | null;
   pendingDomains: SyncDomain[];
   userId: string | null;
+  realtimeConnected?: boolean;
+  syncMode?: 'realtime' | 'adaptive_polling' | 'idle';
 }
 
 export const DEFAULT_ZENBASE_SYNC_STATE: ZenbaseSyncState = {
@@ -248,6 +250,8 @@ export const DEFAULT_ZENBASE_SYNC_STATE: ZenbaseSyncState = {
   lastError: null,
   pendingDomains: [],
   userId: null,
+  realtimeConnected: false,
+  syncMode: 'idle',
 };
 
 export const TIMER_SOUNDS: {

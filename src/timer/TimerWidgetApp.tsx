@@ -17,6 +17,7 @@ import {
 } from '../shared/types';
 import { useChromeStorage } from '../shared/useChromeStorage';
 import { useTheme } from '../shared/useTheme';
+import { useSyncUiPresence } from '../shared/useSyncUiPresence';
 import {
   formatSeconds,
   playTimerSound,
@@ -26,6 +27,7 @@ import {
 
 export const TimerWidgetApp: React.FC = () => {
   useTheme();
+  useSyncUiPresence();
   usePersistWindowBounds('timer', true);
 
   const [timers, setTimers] = useChromeStorage<TimerItem[]>(
