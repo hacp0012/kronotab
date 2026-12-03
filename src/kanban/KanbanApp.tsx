@@ -44,6 +44,7 @@ import {
 import { useChromeStorage } from '../shared/useChromeStorage';
 import { useClickOutside } from '../shared/useClickOutside';
 import { CHROME_ACCENTS, useTheme } from '../shared/useTheme';
+import { useSyncUiPresence } from '../shared/useSyncUiPresence';
 import {
   formatSeconds,
   openFloatingTimerWindow,
@@ -123,6 +124,7 @@ interface DropIndicator {
 
 export const KanbanApp: React.FC = () => {
   const { themeSettings, setMode, setAccent } = useTheme();
+  useSyncUiPresence();
   usePersistWindowBounds('kanban', true);
 
   const [showThemePicker, setShowThemePicker] = useState<boolean>(false);

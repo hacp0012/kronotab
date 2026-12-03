@@ -9,13 +9,8 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": [
-    "storage",
-    "alarms",
-    "notifications",
-    "sidePanel",
-    "offscreen"
-  ],
+  "permissions": ["storage", "alarms", "notifications", "sidePanel", "offscreen"],
+  "host_permissions": ["https://zenbase.bingo-dev.com/*", "http://127.0.0.1:8000/*", "http://localhost:8000/*"],
   "side_panel": {
     "default_path": "sidepanel.html"
   },
