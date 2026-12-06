@@ -36,7 +36,7 @@ import { usePersistWindowBounds } from '../shared/windowUtils';
 import {
   SYNC_SETTINGS_KEY,
   SYNC_STATE_KEY,
-  runBidirectionalSync,
+  runGranularSync,
 } from '../shared/zenbaseSyncEngine';
 import {
   getUserInitials,
@@ -431,19 +431,19 @@ export const AccountApp: React.FC = () => {
           | {
               ok: boolean;
               error: string | null;
-              pulledDomains?: string[];
-              pushedDomains?: string[];
+              pulledCollections?: string[];
+              pushedCount?: number;
             }
           | undefined;
 
         if (resp && !resp.ok && resp.error) {
           setErrorMessage(resp.error);
         } else {
-          setStatusMessage('Synchronisation bidirectionnelle terminée.');
+          setStatusMessage('Synchronisation granulaire terminée.');
         }
       } else {
         setSyncState((prev) => ({ ...prev, status: 'syncing', lastError: null }));
-        const outcome = await runBidirectionalSync({ session });
+        const outcome = await runGranularSync({ session, mode: 'full' });
         if (!outcome.ok) {
           setSyncState((prev) => ({
             ...prev,
@@ -458,9 +458,10 @@ export const AccountApp: React.FC = () => {
             lastSyncedAt: Date.now(),
             lastError: null,
             pendingDomains: [],
+            pendingMutationsCount: 0,
             userId: session.user.id,
           }));
-          setStatusMessage('Synchronisation bidirectionnelle terminée.');
+          setStatusMessage('Synchronisation granulaire terminée.');
         }
       }
     } catch (err) {
@@ -799,7 +800,7 @@ export const AccountApp: React.FC = () => {
                         Synchronisation automatique
                       </p>
                       <p className="text-[10px] text-md-on-surface-variant mt-0.5">
-                        Bidirectionnelle (Local ↔ Cloud) avec fusion intelligente
+                        Temps réel granulaire (8 collections) avec file hors-ligne
                       </p>
                     </div>
                     <span
@@ -844,17 +845,20 @@ export const AccountApp: React.FC = () => {
                         {syncState.realtimeConnected
                           ? 'Temps réel (WebSocket)'
                           : syncSettings.autoSync
-                          ? 'Delta adaptatif'
+                          ? 'WebSocket (en veille)'
                           : 'Manuel'}
                       </span>
                     </div>
-                    {syncState.pendingDomains.length > 0 && (
+                    {((syncState.pendingMutationsCount ?? 0) > 0 ||
+                      syncState.pendingDomains.length > 0) && (
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-md-on-surface-variant">
                           En attente
                         </span>
                         <span className="font-medium text-amber-500">
-                          {syncState.pendingDomains.length} groupe(s)
+                          {(syncState.pendingMutationsCount ?? 0) > 0
+                            ? `${syncState.pendingMutationsCount} modification(s)`
+                            : `${syncState.pendingDomains.length} groupe(s)`}
                         </span>
                       </div>
                     )}

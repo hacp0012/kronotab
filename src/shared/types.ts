@@ -218,6 +218,16 @@ export type SyncDomain =
   | 'timers'
   | 'preferences';
 
+export type SyncCollectionName =
+  | 'notes'
+  | 'todo_lists'
+  | 'todo_tasks'
+  | 'kanban_boards'
+  | 'kanban_cards'
+  | 'kanban_templates'
+  | 'timers'
+  | 'user_preferences';
+
 export type ZenbaseSyncStatus =
   | 'idle'
   | 'syncing'
@@ -239,6 +249,7 @@ export interface ZenbaseSyncState {
   lastSyncedAt: number | null;
   lastError: string | null;
   pendingDomains: SyncDomain[];
+  pendingMutationsCount?: number;
   userId: string | null;
   realtimeConnected?: boolean;
   syncMode?: 'realtime' | 'adaptive_polling' | 'idle';
@@ -249,6 +260,7 @@ export const DEFAULT_ZENBASE_SYNC_STATE: ZenbaseSyncState = {
   lastSyncedAt: null,
   lastError: null,
   pendingDomains: [],
+  pendingMutationsCount: 0,
   userId: null,
   realtimeConnected: false,
   syncMode: 'idle',

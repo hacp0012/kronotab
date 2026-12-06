@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:sync": "node scripts/run-sync-tests.mjs"
   },
   "dependencies": {
     "@hacp0012/zenbase-sdk": "^1.5.0",

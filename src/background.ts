@@ -13,7 +13,7 @@ import {
   DEFAULT_ZENBASE_SYNC_SETTINGS,
   DEFAULT_ZENBASE_SYNC_STATE,
   StoredAuthSession,
-  SyncDomain,
+  SyncCollectionName,
   TODOS_KANBAN_BOARD_ID,
   TimerItem,
   TimerSoundId,
@@ -27,20 +27,19 @@ import {
   markSessionVerified,
 } from './shared/zenbaseClient';
 import {
-  RemoteSyncDomainDoc,
+  ALL_SYNC_COLLECTIONS,
+  AnyRemoteSyncDoc,
   SYNCED_STORAGE_KEYS,
-  SYNC_COLLECTION,
   SYNC_META_KEY,
   SYNC_SETTINGS_KEY,
-  SYNC_STATE_KEY,
   SyncedStorageKey,
-  applyRealtimeRemoteDoc,
-  computeDomainHash,
+  applyRealtimeEntityEvent,
+  diffStorageChangeToOutbox,
+  getOrCreateSyncClientId,
+  getOutboxStats,
   normalizeSyncMeta,
   readSyncSettings,
-  recordLocalStorageDiff,
-  runBidirectionalSync,
-  storageKeyToDomain,
+  runGranularSync,
   writeSyncState,
 } from './shared/zenbaseSyncEngine';
 
@@ -51,14 +50,13 @@ export const ZENBASE_SYNC_ALARM = 'kronotab_zenbase_sync';
 export const ZENBASE_SYNC_PUSH_ALARM = 'kronotab_zenbase_sync_push';
 
 const AUTH_SESSION_KEY = 'zenbaseAuthSession';
-const SYNC_DEBOUNCE_MS = 5_000; // Regroupe les éditions rapides (notes, todos, kanban) sur 5s
-const SYNC_MAX_WAIT_MS = 20_000; // Garantit un envoi au plus tard toutes les 20s en frappe continue
-const SYNC_PUSH_ALARM_DELAY_MS = 35_000; // Filet de sécurité MV3 si le SW s'endort avant le timer
-const MIN_AUTO_PULL_INTERVAL_MS = 30_000; // Cooldown anti-rafales entre pulls automatiques
-const SYNC_PERIOD_MINUTES_REALTIME = 15; // Réconciliation delta de sécurité quand Realtime WS est actif
-const SYNC_PERIOD_MINUTES_FALLBACK_ACTIVE = 5; // Polling delta adaptatif quand une UI est ouverte sans Realtime
-const SYNC_PERIOD_MINUTES_IDLE = 30; // Veille réseau quand aucune fenêtre KronoTab n'est ouverte
-const REALTIME_UNAVAILABLE_COOLDOWN_MS = 15 * 60 * 1000; // Backoff 15 min si Realtime est désactivé côté serveur
+const SYNC_DISCRETE_DEBOUNCE_MS = 400; // Quasi-instantané pour todos, kanban, timers, préférences
+const SYNC_DISCRETE_MAX_WAIT_MS = 2_000;
+const SYNC_NOTES_DEBOUNCE_MS = 2_000; // Regroupe la frappe continue dans le Notepad
+const SYNC_NOTES_MAX_WAIT_MS = 10_000;
+const SYNC_PUSH_ALARM_DELAY_MS = 30_000; // Filet de sécurité MV3 si le SW s'endort avant le timer
+const MIN_AUTO_PULL_INTERVAL_MS = 30_000; // Cooldown anti-rafales entre rattrapages delta
+const REALTIME_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000; // Backoff 5 min avant nouvelle tentative WS si serveur Realtime indisponible
 const UI_IDLE_DISCONNECT_GRACE_MS = 15_000; // Délai avant fermeture WS après fermeture de la dernière fenêtre UI
 
 let isApplyingRemoteWrite = false;
@@ -69,16 +67,19 @@ let syncQueuedMode: 'auto' | 'full' | 'delta' | 'push_only' = 'auto';
 let pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let debounceFirstQueuedAt: number | null = null;
 let lastAutoPullAttemptAt = 0;
-let currentSyncAlarmPeriodMinutes: number | null = null;
-const pendingDirtyDomains = new Set<SyncDomain>();
 
-// État de la connexion Realtime SDK v1.5.0 et présence UI
+// Files de sérialisation pour éviter toute race condition sur chrome.storage.local
+let realtimeApplyChain: Promise<void> = Promise.resolve();
+let localChangeChain: Promise<void> = Promise.resolve();
+
+// État de la connexion Realtime SDK v1.5.0 multiplexée (8 collections) et présence UI
 const activeUiPorts = new Set<chrome.runtime.Port>();
 let uiIdleDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let realtimeUnsubscribe: (() => void) | null = null;
+let realtimeUnsubscribers: Array<() => void> = [];
 let realtimeStatusUnsubscribe: (() => void) | null = null;
 let realtimeActiveKey: string | null = null;
 let realtimeConnected = false;
+let realtimeHadDisconnect = false;
 let realtimeConnectingPromise: Promise<void> | null = null;
 let realtimeUnavailableUntil = 0;
 let realtimeReconnectFailures = 0;
@@ -298,7 +299,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 
   if (alarm.name === ZENBASE_SYNC_ALARM) {
-    void triggerZenbaseSync({ manual: false, mode: 'delta', reason: 'alarm' });
+    // Plus de polling périodique : nettoyer toute alarme héritée d'une ancienne version
+    void chrome.alarms.clear(ZENBASE_SYNC_ALARM);
     return;
   }
 
@@ -435,7 +437,7 @@ function finalizeExpiredTimer(timerId: string): void {
 }
 
 // ============================================================================
-// 7. Moteur centralisé de synchronisation bidirectionnelle Zenbase (Realtime + Delta + Push-Only)
+// 7. Moteur centralisé de synchronisation granulaire Zenbase (8 collections + Realtime + Outbox)
 // ============================================================================
 
 async function getStoredAuthSession(): Promise<StoredAuthSession | null> {
@@ -444,57 +446,41 @@ async function getStoredAuthSession(): Promise<StoredAuthSession | null> {
   return raw && raw.token && raw.user?.id ? raw : null;
 }
 
+async function readCurrentOutboxStats(): Promise<{
+  count: number;
+  domains: import('./shared/types').SyncDomain[];
+}> {
+  try {
+    const res = await chrome.storage.local.get([SYNC_META_KEY]);
+    const meta = normalizeSyncMeta(res[SYNC_META_KEY], null);
+    return getOutboxStats(meta);
+  } catch {
+    return { count: 0, domains: [] };
+  }
+}
+
 function getCurrentSyncMode(): 'realtime' | 'adaptive_polling' | 'idle' {
   if (realtimeConnected) return 'realtime';
-  if (activeUiPorts.size > 0) return 'adaptive_polling';
   return 'idle';
 }
 
-function getDesiredPeriodicSyncMinutes(): number {
-  if (realtimeConnected) {
-    return SYNC_PERIOD_MINUTES_REALTIME;
-  }
-  if (activeUiPorts.size > 0) {
-    return SYNC_PERIOD_MINUTES_FALLBACK_ACTIVE;
-  }
-  return SYNC_PERIOD_MINUTES_IDLE;
-}
-
-async function ensurePeriodicSyncAlarm(enabled: boolean): Promise<void> {
+async function clearLegacyPeriodicSyncAlarm(): Promise<void> {
   if (!chrome.alarms) return;
-  if (!enabled) {
-    currentSyncAlarmPeriodMinutes = null;
-    await chrome.alarms.clear(ZENBASE_SYNC_ALARM);
-    await chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
-    return;
-  }
-
-  const targetMinutes = getDesiredPeriodicSyncMinutes();
-  const existing = await chrome.alarms.get(ZENBASE_SYNC_ALARM);
-  if (
-    existing &&
-    currentSyncAlarmPeriodMinutes === targetMinutes &&
-    existing.periodInMinutes === targetMinutes
-  ) {
-    return;
-  }
-
-  currentSyncAlarmPeriodMinutes = targetMinutes;
-  chrome.alarms.create(ZENBASE_SYNC_ALARM, {
-    delayInMinutes: targetMinutes,
-    periodInMinutes: targetMinutes,
-  });
+  await chrome.alarms.clear(ZENBASE_SYNC_ALARM);
 }
 
-function stopRealtimeSubscription(options?: { disconnectSocket?: boolean }): void {
-  if (realtimeUnsubscribe) {
+function stopRealtimeSubscription(options?: {
+  disconnectSocket?: boolean;
+}): void {
+  for (const unsub of realtimeUnsubscribers) {
     try {
-      realtimeUnsubscribe();
+      unsub();
     } catch {
       // ignore
     }
-    realtimeUnsubscribe = null;
   }
+  realtimeUnsubscribers = [];
+
   if (realtimeStatusUnsubscribe) {
     try {
       realtimeStatusUnsubscribe();
@@ -508,34 +494,50 @@ function stopRealtimeSubscription(options?: { disconnectSocket?: boolean }): voi
   }
   realtimeActiveKey = null;
   realtimeConnected = false;
+  realtimeHadDisconnect = false;
   realtimeReconnectFailures = 0;
 }
 
+function enqueueRealtimeDbEvent(
+  collection: SyncCollectionName,
+  event: ZenbaseRealtimeDbEvent<AnyRemoteSyncDoc>
+): void {
+  realtimeApplyChain = realtimeApplyChain
+    .then(() => handleRealtimeDbEvent(collection, event))
+    .catch((err) => {
+      console.warn(
+        `[KronoTab Sync] Erreur file Realtime (${collection}):`,
+        err
+      );
+    });
+}
+
 async function handleRealtimeDbEvent(
-  event: ZenbaseRealtimeDbEvent<RemoteSyncDomainDoc>
+  collection: SyncCollectionName,
+  event: ZenbaseRealtimeDbEvent<AnyRemoteSyncDoc>
 ): Promise<void> {
   const session = await getStoredAuthSession();
   const settings = await readSyncSettings();
   if (!session || !settings.autoSync) return;
 
-  if (
-    event.event === 'record.deleted' ||
-    event.event === 'collection.deleted'
-  ) {
+  if (event.event === 'collection.deleted') {
     void triggerZenbaseSync({
       manual: false,
       mode: 'full',
-      reason: 'realtime_delete',
+      reason: 'realtime_collection_deleted',
     });
     return;
   }
 
-  if (!event.record) return;
+  if (event.event !== 'record.deleted' && !event.record) return;
 
   try {
-    const result = await applyRealtimeRemoteDoc({
+    const result = await applyRealtimeEntityEvent({
       session,
-      rawRecord: event.record,
+      collection,
+      eventName: event.event,
+      record: event.record,
+      recordId: event.record_id,
       onBeforeApplyRemote: () => {
         isApplyingRemoteWrite = true;
         suppressRemoteEchoUntil = Date.now() + 900;
@@ -551,23 +553,33 @@ async function handleRealtimeDbEvent(
     }
 
     if (result.applied) {
+      const stats = await readCurrentOutboxStats();
       await writeSyncState({
         status: 'synced',
         lastSyncedAt: Date.now(),
         lastError: null,
+        pendingDomains: stats.domains,
+        pendingMutationsCount: stats.count,
         userId: session.user.id,
         realtimeConnected,
         syncMode: getCurrentSyncMode(),
       });
     }
 
-    // Conflit bidirectionnel détecté lors de la fusion : programmer un push différé pour ce seul domaine
-    if (result.needsPush && result.domain) {
-      pendingDirtyDomains.add(result.domain);
-      scheduleDebouncedSyncPush();
+    // Si une carte/tâche est arrivée avant son tableau/liste parent, pull ciblé du parent
+    if (result.missingParentCollections.length > 0) {
+      void triggerZenbaseSync({
+        manual: false,
+        mode: 'delta',
+        collections: result.missingParentCollections,
+        reason: 'realtime_missing_parent',
+      });
     }
   } catch (err) {
-    console.warn('[KronoTab Sync] Erreur application événement Realtime:', err);
+    console.warn(
+      `[KronoTab Sync] Erreur application événement Realtime (${collection}):`,
+      err
+    );
   }
 }
 
@@ -591,7 +603,10 @@ async function ensureRealtimeSubscription(
   }
 
   const targetKey = `${session.user.id}::${session.token}`;
-  if (realtimeActiveKey === targetKey && (realtimeConnected || realtimeConnectingPromise)) {
+  if (
+    realtimeActiveKey === targetKey &&
+    (realtimeConnected || realtimeConnectingPromise)
+  ) {
     return;
   }
 
@@ -605,7 +620,10 @@ async function ensureRealtimeSubscription(
 
   realtimeConnectingPromise = (async () => {
     try {
-      const client = getSharedZenbaseClient(DEFAULT_ZENBASE_CONFIG, session.token);
+      const client = getSharedZenbaseClient(
+        DEFAULT_ZENBASE_CONFIG,
+        session.token
+      );
 
       if (realtimeStatusUnsubscribe) {
         realtimeStatusUnsubscribe();
@@ -617,17 +635,26 @@ async function ensureRealtimeSubscription(
 
           if (status === 'connected') {
             realtimeReconnectFailures = 0;
+            // Rattrapage delta unique après une reconnexion réseau WebSocket (aucun polling en continu)
+            if (realtimeHadDisconnect) {
+              realtimeHadDisconnect = false;
+              void triggerZenbaseSync({
+                manual: false,
+                mode: 'delta',
+                reason: 'realtime_reconnected',
+              });
+            }
           } else if (status === 'error' || status === 'reconnecting') {
+            realtimeHadDisconnect = true;
             realtimeReconnectFailures += 1;
-            // Éviter toute boucle de reconnexion infinie si le serveur Realtime est indisponible
             if (realtimeReconnectFailures >= 3) {
-              realtimeUnavailableUntil = Date.now() + REALTIME_UNAVAILABLE_COOLDOWN_MS;
+              realtimeUnavailableUntil =
+                Date.now() + REALTIME_UNAVAILABLE_COOLDOWN_MS;
               stopRealtimeSubscription();
             }
           }
 
           if (wasConnected !== realtimeConnected) {
-            void ensurePeriodicSyncAlarm(true);
             void writeSyncState({
               realtimeConnected,
               syncMode: getCurrentSyncMode(),
@@ -636,12 +663,17 @@ async function ensureRealtimeSubscription(
         }
       );
 
-      const unsubscribe = await client
-        .collection<RemoteSyncDomainDoc>(SYNC_COLLECTION)
-        .where('user_id', '==', session.user.id)
-        .subscribe((event) => {
-          void handleRealtimeDbEvent(event);
-        });
+      // Abonnement multiplexé sur les 8 collections via 1 seule connexion WebSocket
+      const unsubscribers = await Promise.all(
+        ALL_SYNC_COLLECTIONS.map((collection) =>
+          client
+            .collection<AnyRemoteSyncDoc>(collection)
+            .where('user_id', '==', session.user.id)
+            .subscribe((event) => {
+              enqueueRealtimeDbEvent(collection, event);
+            })
+        )
+      );
 
       // Vérifier qu'on n'a pas fermé toutes les fenêtres ou changé de session pendant le await
       const latestSession = await getStoredAuthSession();
@@ -650,32 +682,36 @@ async function ensureRealtimeSubscription(
         latestSession.token !== session.token ||
         activeUiPorts.size === 0
       ) {
-        unsubscribe();
+        for (const unsub of unsubscribers) {
+          try {
+            unsub();
+          } catch {
+            // ignore
+          }
+        }
         stopRealtimeSubscription();
         return;
       }
 
-      realtimeUnsubscribe = unsubscribe;
+      realtimeUnsubscribers = unsubscribers;
       realtimeActiveKey = targetKey;
       realtimeConnected = client.realtime.getStatus() === 'connected';
       realtimeReconnectFailures = 0;
 
-      await ensurePeriodicSyncAlarm(true);
       await writeSyncState({
         realtimeConnected,
         syncMode: getCurrentSyncMode(),
       });
     } catch (err) {
-      // Realtime désactivé côté serveur (403/404) ou hors-ligne : bascule propre en polling delta adaptatif sans spammer /realtime/token
+      // Realtime indisponible : aucun polling BDD lancé en arrière-plan (nouvelle tentative WS au backoff ou clic manuel)
       realtimeUnavailableUntil = Date.now() + REALTIME_UNAVAILABLE_COOLDOWN_MS;
       stopRealtimeSubscription();
-      await ensurePeriodicSyncAlarm(true);
       await writeSyncState({
         realtimeConnected: false,
         syncMode: getCurrentSyncMode(),
       });
       console.info(
-        '[KronoTab Sync] Realtime indisponible, bascule en polling delta adaptatif:',
+        '[KronoTab Sync] WebSocket Realtime indisponible (aucun polling lancé):',
         err instanceof Error ? err.message : err
       );
     }
@@ -694,15 +730,21 @@ function clearDebouncedPushTimer(): void {
   debounceFirstQueuedAt = null;
 }
 
-function scheduleDebouncedSyncPush(): void {
+function scheduleDebouncedSyncPush(useLongDebounce = false): void {
   const now = Date.now();
   if (debounceFirstQueuedAt === null) {
     debounceFirstQueuedAt = now;
   }
 
+  const targetDebounce = useLongDebounce
+    ? SYNC_NOTES_DEBOUNCE_MS
+    : SYNC_DISCRETE_DEBOUNCE_MS;
+  const maxWait = useLongDebounce
+    ? SYNC_NOTES_MAX_WAIT_MS
+    : SYNC_DISCRETE_MAX_WAIT_MS;
   const elapsed = now - debounceFirstQueuedAt;
-  const remainingMaxWait = Math.max(0, SYNC_MAX_WAIT_MS - elapsed);
-  const delayMs = Math.min(SYNC_DEBOUNCE_MS, remainingMaxWait);
+  const remainingMaxWait = Math.max(0, maxWait - elapsed);
+  const delayMs = Math.min(targetDebounce, remainingMaxWait);
 
   if (pushDebounceTimer !== null) {
     clearTimeout(pushDebounceTimer);
@@ -716,7 +758,7 @@ function scheduleDebouncedSyncPush(): void {
     });
   }, delayMs);
 
-  // Filet de sécurité MV3 : si le service worker se met en veille avant le timeout, l'alarme prend le relais
+  // Filet de sécurité MV3 : si le service worker s'endort avant le timeout, l'alarme prend le relais
   if (chrome.alarms) {
     chrome.alarms.create(ZENBASE_SYNC_PUSH_ALARM, {
       when: now + SYNC_PUSH_ALARM_DELAY_MS,
@@ -724,32 +766,24 @@ function scheduleDebouncedSyncPush(): void {
   }
 }
 
-async function restorePersistedDirtyDomains(): Promise<void> {
-  try {
-    const res = await chrome.storage.local.get([SYNC_META_KEY]);
-    const meta = normalizeSyncMeta(res[SYNC_META_KEY], null);
-    for (const d of meta.pendingDirtyDomains) {
-      pendingDirtyDomains.add(d);
-    }
-  } catch {
-    // ignore
-  }
-}
-
 async function triggerZenbaseSync(options: {
   manual?: boolean;
   mode?: 'auto' | 'full' | 'delta' | 'push_only';
+  collections?: SyncCollectionName[];
   reason?: string;
 }): Promise<{
   ok: boolean;
   error: string | null;
-  pulledDomains: SyncDomain[];
-  pushedDomains: SyncDomain[];
+  pulledCollections: SyncCollectionName[];
+  pushedCount: number;
 }> {
   const session = await getStoredAuthSession();
   if (!session) {
     stopRealtimeSubscription();
-    await ensurePeriodicSyncAlarm(false);
+    await clearLegacyPeriodicSyncAlarm();
+    if (chrome.alarms) {
+      await chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
+    }
     await writeSyncState({
       ...DEFAULT_ZENBASE_SYNC_STATE,
       status: 'idle',
@@ -760,27 +794,30 @@ async function triggerZenbaseSync(options: {
     return {
       ok: false,
       error: 'Aucun compte connecté.',
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   }
 
   const settings = await readSyncSettings();
+  const outboxStats = await readCurrentOutboxStats();
+
   if (!settings.autoSync && !options.manual) {
     stopRealtimeSubscription();
-    await ensurePeriodicSyncAlarm(false);
+    await clearLegacyPeriodicSyncAlarm();
     await writeSyncState({
       status: 'paused',
       userId: session.user.id,
-      pendingDomains: Array.from(pendingDirtyDomains),
+      pendingDomains: outboxStats.domains,
+      pendingMutationsCount: outboxStats.count,
       realtimeConnected: false,
       syncMode: 'idle',
     });
     return {
       ok: true,
       error: null,
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   }
 
@@ -788,44 +825,39 @@ async function triggerZenbaseSync(options: {
     ? 'full'
     : options.mode ?? 'auto';
 
-  // Restaurer d'éventuels domaines dirty persistés après un réveil du Service Worker
-  if (pendingDirtyDomains.size === 0) {
-    await restorePersistedDirtyDomains();
-  }
-
   // Cooldown anti-rafales pour les pulls automatiques sans modification locale
   const now = Date.now();
   if (
     !options.manual &&
+    !options.collections &&
     requestedMode !== 'push_only' &&
     requestedMode !== 'full' &&
-    pendingDirtyDomains.size === 0 &&
+    outboxStats.count === 0 &&
     now - lastAutoPullAttemptAt < MIN_AUTO_PULL_INTERVAL_MS
   ) {
     return {
       ok: true,
       error: null,
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   }
 
-  // En mode push_only, inutile de réveiller la chaîne réseau s'il n'y a rien à pousser
-  if (requestedMode === 'push_only' && pendingDirtyDomains.size === 0) {
+  // En mode push_only, inutile de réveiller la chaîne réseau s'il n'y a rien dans l'outbox
+  if (requestedMode === 'push_only' && outboxStats.count === 0) {
     if (chrome.alarms) {
       void chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
     }
     return {
       ok: true,
       error: null,
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   }
 
   if (isSyncInFlight) {
     syncQueued = true;
-    // Conserver le mode le plus complet demandé pendant l'exécution en cours
     if (requestedMode === 'full') {
       syncQueuedMode = 'full';
     } else if (requestedMode === 'delta' && syncQueuedMode === 'push_only') {
@@ -836,8 +868,8 @@ async function triggerZenbaseSync(options: {
     return {
       ok: true,
       error: null,
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   }
 
@@ -846,33 +878,27 @@ async function triggerZenbaseSync(options: {
     lastAutoPullAttemptAt = now;
   }
   if (options.manual) {
-    // Une synchro manuelle autorise une nouvelle tentative Realtime si activée côté dashboard
     realtimeUnavailableUntil = 0;
   }
   if (chrome.alarms) {
     void chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
   }
-  if (settings.autoSync) {
-    await ensurePeriodicSyncAlarm(true);
-  }
-
-  const dirtySnapshot = new Set<SyncDomain>(pendingDirtyDomains);
-  pendingDirtyDomains.clear();
 
   await writeSyncState({
     status: 'syncing',
     lastError: null,
     userId: session.user.id,
-    pendingDomains: Array.from(dirtySnapshot),
+    pendingDomains: outboxStats.domains,
+    pendingMutationsCount: outboxStats.count,
     realtimeConnected,
     syncMode: getCurrentSyncMode(),
   });
 
   try {
-    const outcome = await runBidirectionalSync({
+    const outcome = await runGranularSync({
       session,
-      dirtyDomains: dirtySnapshot,
       mode: requestedMode,
+      collections: options.collections,
       realtimeConnected,
       onBeforeApplyRemote: () => {
         isApplyingRemoteWrite = true;
@@ -887,12 +913,16 @@ async function triggerZenbaseSync(options: {
     if (outcome.unauthorized) {
       stopRealtimeSubscription();
       await markSessionVerified(null);
-      await ensurePeriodicSyncAlarm(false);
+      await clearLegacyPeriodicSyncAlarm();
+      if (chrome.alarms) {
+        await chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
+      }
       await chrome.storage.local.set({ [AUTH_SESSION_KEY]: null });
       await writeSyncState({
         status: 'error',
         lastError: outcome.error,
         pendingDomains: [],
+        pendingMutationsCount: 0,
         userId: null,
         realtimeConnected: false,
         syncMode: 'idle',
@@ -900,17 +930,14 @@ async function triggerZenbaseSync(options: {
       return outcome;
     }
 
+    const latestStats = await readCurrentOutboxStats();
+
     if (!outcome.ok) {
-      // Conserver les domaines non poussés dans la file d'attente
-      for (const d of dirtySnapshot) {
-        if (!outcome.pushedDomains.includes(d)) {
-          pendingDirtyDomains.add(d);
-        }
-      }
       await writeSyncState({
         status: outcome.offline ? 'offline' : 'error',
         lastError: outcome.error,
-        pendingDomains: Array.from(pendingDirtyDomains),
+        pendingDomains: latestStats.domains,
+        pendingMutationsCount: latestStats.count,
         userId: session.user.id,
         realtimeConnected,
         syncMode: getCurrentSyncMode(),
@@ -918,7 +945,6 @@ async function triggerZenbaseSync(options: {
       return outcome;
     }
 
-    // Une fois la baseline synchronisée, s'assurer que Realtime est abonné si une UI est ouverte
     if (settings.autoSync && activeUiPorts.size > 0) {
       void ensureRealtimeSubscription(session, settings);
     }
@@ -927,22 +953,28 @@ async function triggerZenbaseSync(options: {
       status: settings.autoSync ? 'synced' : 'paused',
       lastSyncedAt: Date.now(),
       lastError: null,
-      pendingDomains: Array.from(pendingDirtyDomains),
+      pendingDomains: latestStats.domains,
+      pendingMutationsCount: latestStats.count,
       userId: session.user.id,
       realtimeConnected,
       syncMode: getCurrentSyncMode(),
     });
+
+    // Si de nouvelles frappes ont été ajoutées à l'outbox pendant le cycle, programmer un push rapide
+    if (settings.autoSync && latestStats.count > 0) {
+      scheduleDebouncedSyncPush(false);
+    }
+
     return outcome;
   } catch (err) {
-    for (const d of dirtySnapshot) {
-      pendingDirtyDomains.add(d);
-    }
+    const latestStats = await readCurrentOutboxStats();
     const message =
       err instanceof Error ? err.message : 'Erreur de synchronisation.';
     await writeSyncState({
       status: 'error',
       lastError: message,
-      pendingDomains: Array.from(pendingDirtyDomains),
+      pendingDomains: latestStats.domains,
+      pendingMutationsCount: latestStats.count,
       userId: session.user.id,
       realtimeConnected,
       syncMode: getCurrentSyncMode(),
@@ -950,8 +982,8 @@ async function triggerZenbaseSync(options: {
     return {
       ok: false,
       error: message,
-      pulledDomains: [],
-      pushedDomains: [],
+      pulledCollections: [],
+      pushedCount: 0,
     };
   } finally {
     isSyncInFlight = false;
@@ -960,7 +992,7 @@ async function triggerZenbaseSync(options: {
       syncQueued = false;
       syncQueuedMode = 'auto';
       if (nextMode === 'push_only') {
-        scheduleDebouncedSyncPush();
+        scheduleDebouncedSyncPush(false);
       } else {
         void triggerZenbaseSync({
           manual: nextMode === 'full',
@@ -986,6 +1018,7 @@ chrome.runtime.onConnect.addListener((port) => {
   }
 
   if (wasIdle) {
+    const wsWasAlreadyOpen = realtimeConnected;
     void (async () => {
       const [session, settings] = await Promise.all([
         getStoredAuthSession(),
@@ -993,13 +1026,26 @@ chrome.runtime.onConnect.addListener((port) => {
       ]);
       if (!session || !settings.autoSync) return;
 
-      await ensurePeriodicSyncAlarm(true);
       void ensureRealtimeSubscription(session, settings);
-      void triggerZenbaseSync({
-        manual: false,
-        mode: 'delta',
-        reason: 'ui_open',
-      });
+
+      // Rattrapage delta uniquement si le WebSocket était réellement déconnecté (0 GET si réouvert dans les 15s de grâce)
+      if (!wsWasAlreadyOpen) {
+        void triggerZenbaseSync({
+          manual: false,
+          mode: 'delta',
+          reason: 'ui_open_after_disconnect',
+        });
+      } else {
+        // Si le WS était déjà connecté, ne pousser que d'éventuelles mutations locales en attente (0 GET)
+        const stats = await readCurrentOutboxStats();
+        if (stats.count > 0) {
+          void triggerZenbaseSync({
+            manual: false,
+            mode: 'push_only',
+            reason: 'ui_open_flush',
+          });
+        }
+      }
     })();
   }
 
@@ -1007,15 +1053,17 @@ chrome.runtime.onConnect.addListener((port) => {
     activeUiPorts.delete(port);
     if (activeUiPorts.size > 0) return;
 
-    // Si des modifications locales sont encore dans le debounce, les pousser immédiatement avant mise en veille
-    if (pendingDirtyDomains.size > 0) {
-      clearDebouncedPushTimer();
-      void triggerZenbaseSync({
-        manual: false,
-        mode: 'push_only',
-        reason: 'ui_close_flush',
-      });
-    }
+    // Si des mutations locales sont encore dans l'outbox, les pousser immédiatement avant mise en veille
+    void readCurrentOutboxStats().then((stats) => {
+      if (stats.count > 0) {
+        clearDebouncedPushTimer();
+        void triggerZenbaseSync({
+          manual: false,
+          mode: 'push_only',
+          reason: 'ui_close_flush',
+        });
+      }
+    });
 
     uiIdleDisconnectTimer = setTimeout(() => {
       uiIdleDisconnectTimer = null;
@@ -1028,7 +1076,6 @@ chrome.runtime.onConnect.addListener((port) => {
           readSyncSettings(),
         ]);
         if (session && settings.autoSync) {
-          await ensurePeriodicSyncAlarm(true);
           await writeSyncState({
             realtimeConnected: false,
             syncMode: 'idle',
@@ -1039,7 +1086,7 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Suivi des changements locaux dans chrome.storage.local pour synchro bidirectionnelle automatique
+// Suivi granulaire des changements locaux dans chrome.storage.local -> Outbox par entité
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
 
@@ -1055,12 +1102,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       | undefined;
 
     if (!nextSession || !nextSession.token) {
-      // Déconnexion : on coupe Realtime et la synchro en conservant toutes les données locales intactes
+      // Déconnexion : coupe Realtime et la synchro en conservant toutes les données locales intactes
       clearDebouncedPushTimer();
-      pendingDirtyDomains.clear();
       realtimeUnavailableUntil = 0;
       stopRealtimeSubscription();
-      void ensurePeriodicSyncAlarm(false);
+      void clearLegacyPeriodicSyncAlarm();
+      if (chrome.alarms) {
+        void chrome.alarms.clear(ZENBASE_SYNC_PUSH_ALARM);
+      }
       void writeSyncState({
         ...DEFAULT_ZENBASE_SYNC_STATE,
         status: 'idle',
@@ -1080,15 +1129,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       return;
     }
 
-    // Connexion ou changement de compte : réinitialise la file héritée et lance une synchro complète
+    // Connexion ou changement de compte : chargement initial unique (avec isolation si changement de compte)
     clearDebouncedPushTimer();
-    pendingDirtyDomains.clear();
     realtimeUnavailableUntil = 0;
     lastAutoPullAttemptAt = 0;
     stopRealtimeSubscription();
     void readSyncSettings().then((settings) => {
       if (settings.autoSync) {
-        void ensurePeriodicSyncAlarm(true);
         void triggerZenbaseSync({
           manual: false,
           mode: 'full',
@@ -1110,14 +1157,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (SYNC_SETTINGS_KEY in changes) {
     const nextSettings = {
       ...DEFAULT_ZENBASE_SYNC_SETTINGS,
-      ...((changes[SYNC_SETTINGS_KEY].newValue as Partial<ZenbaseSyncSettings>) ||
-        {}),
+      ...((changes[SYNC_SETTINGS_KEY]
+        .newValue as Partial<ZenbaseSyncSettings>) || {}),
     };
     void getStoredAuthSession().then((session) => {
       if (!session) return;
       if (nextSettings.autoSync) {
         realtimeUnavailableUntil = 0;
-        void ensurePeriodicSyncAlarm(true);
         void ensureRealtimeSubscription(session, nextSettings);
         void triggerZenbaseSync({
           manual: false,
@@ -1127,7 +1173,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       } else {
         clearDebouncedPushTimer();
         stopRealtimeSubscription();
-        void ensurePeriodicSyncAlarm(false);
+        void clearLegacyPeriodicSyncAlarm();
         void writeSyncState({
           status: 'paused',
           userId: session.user.id,
@@ -1147,101 +1193,82 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   const touchedKeys = SYNCED_STORAGE_KEYS.filter((k) => k in changes);
   if (touchedKeys.length === 0) return;
 
-  void (async () => {
-    const [session, settings, stored] = await Promise.all([
-      getStoredAuthSession(),
-      readSyncSettings(),
-      chrome.storage.local.get([
-        SYNC_META_KEY,
-        'kanbans',
-        'kanbanTemplates',
-        'themeSettings',
-        'isTabBarPinned',
-      ]),
-    ]);
+  // Capturer le snapshot synchrone de changes avant d'entrer dans la chaîne asynchrone
+  const capturedChanges: Array<{
+    key: SyncedStorageKey;
+    oldValue: unknown;
+    newValue: unknown;
+  }> = touchedKeys.map((k) => ({
+    key: k,
+    oldValue: changes[k].oldValue,
+    newValue: changes[k].newValue,
+  }));
 
-    const meta = normalizeSyncMeta(
-      stored[SYNC_META_KEY],
-      session?.user.id ?? null
-    );
-    const trackDeletions = Boolean(session?.user.id || meta.userId);
-    const dirtyNow = new Set<SyncDomain>();
-
-    for (const key of touchedKeys) {
-      const change = changes[key];
-      const didChange = recordLocalStorageDiff(
-        meta,
-        key as SyncedStorageKey,
-        change.oldValue,
-        change.newValue,
-        trackDeletions
-      );
-      if (!didChange) continue;
-
-      const domain = storageKeyToDomain(key);
-      if (!domain) continue;
-
-      // Vérifie que la nouvelle valeur diffère réellement du dernier hash synchronisé
-      let payloadForHash: unknown = change.newValue;
-      if (domain === 'kanbans') {
-        payloadForHash = {
-          boards: Array.isArray(stored.kanbans)
-            ? stored.kanbans.filter(
-                (b: { id?: string; isSystemTodosBoard?: boolean }) =>
-                  b && b.id !== TODOS_KANBAN_BOARD_ID && !b.isSystemTodosBoard
-              )
-            : [],
-          templates: Array.isArray(stored.kanbanTemplates)
-            ? stored.kanbanTemplates
-            : [],
-        };
-      } else if (domain === 'preferences') {
-        payloadForHash = {
-          themeSettings: stored.themeSettings ?? DEFAULT_THEME_SETTINGS,
-          isTabBarPinned:
-            typeof stored.isTabBarPinned === 'boolean'
-              ? stored.isTabBarPinned
-              : true,
-        };
-      }
-
-      const newHash = computeDomainHash(domain, payloadForHash);
-      if (newHash !== meta.lastSyncedHashes[domain]) {
-        dirtyNow.add(domain);
-      }
-    }
-
-    if (session && dirtyNow.size > 0) {
-      const mergedPending = new Set<SyncDomain>([
-        ...meta.pendingDirtyDomains,
-        ...pendingDirtyDomains,
-        ...dirtyNow,
+  localChangeChain = localChangeChain
+    .then(async () => {
+      const [session, settings, stored, clientId] = await Promise.all([
+        getStoredAuthSession(),
+        readSyncSettings(),
+        chrome.storage.local.get([
+          SYNC_META_KEY,
+          'themeSettings',
+          'isTabBarPinned',
+        ]),
+        getOrCreateSyncClientId(),
       ]);
-      meta.pendingDirtyDomains = Array.from(mergedPending);
-    }
 
-    await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+      const meta = normalizeSyncMeta(
+        stored[SYNC_META_KEY],
+        session?.user.id ?? null
+      );
+      let anyChanged = false;
+      let hasNoteMutation = false;
+      let hasDiscreteMutation = false;
 
-    if (dirtyNow.size === 0 || !session) return;
+      for (const { key, oldValue, newValue } of capturedChanges) {
+        const diff = diffStorageChangeToOutbox({
+          meta,
+          key,
+          oldValue,
+          newValue,
+          currentLocalRaw: stored,
+          userId: session?.user.id ?? null,
+          clientId,
+        });
+        if (diff.changed) {
+          anyChanged = true;
+          if (diff.hasNoteMutation) hasNoteMutation = true;
+          if (diff.hasDiscreteMutation) hasDiscreteMutation = true;
+        }
+      }
 
-    for (const d of dirtyNow) {
-      pendingDirtyDomains.add(d);
-    }
+      if (!anyChanged) return;
 
-    if (settings.autoSync) {
-      await writeSyncState({
-        pendingDomains: Array.from(pendingDirtyDomains),
-        userId: session.user.id,
-      });
-      scheduleDebouncedSyncPush();
-    } else {
-      await writeSyncState({
-        status: 'paused',
-        pendingDomains: Array.from(pendingDirtyDomains),
-        userId: session.user.id,
-      });
-    }
-  })();
+      await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+
+      if (!session) return;
+
+      const stats = getOutboxStats(meta);
+      if (settings.autoSync) {
+        await writeSyncState({
+          pendingDomains: stats.domains,
+          pendingMutationsCount: stats.count,
+          userId: session.user.id,
+        });
+        // Debounce long (2s) uniquement s'il s'agit exclusivement d'une édition de note
+        scheduleDebouncedSyncPush(hasNoteMutation && !hasDiscreteMutation);
+      } else {
+        await writeSyncState({
+          status: 'paused',
+          pendingDomains: stats.domains,
+          pendingMutationsCount: stats.count,
+          userId: session.user.id,
+        });
+      }
+    })
+    .catch((err) => {
+      console.warn('[KronoTab Sync] Erreur détection changement local:', err);
+    });
 });
 
 // Messages inter-fenêtres (synchronisation manuelle ou à la demande)
@@ -1259,33 +1286,31 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false;
 });
 
-// Démarrage de Chrome : relance l'alarme adaptative et une synchro delta initiale si un compte est connecté
+// Démarrage de Chrome : 0 requête GET en veille (on nettoie les anciennes alarmes et on ne pousse que d'éventuelles mutations locales restées en outbox)
 chrome.runtime.onStartup.addListener(() => {
   void (async () => {
+    await clearLegacyPeriodicSyncAlarm();
     const session = await getStoredAuthSession();
     const settings = await readSyncSettings();
     if (session && settings.autoSync) {
-      await restorePersistedDirtyDomains();
-      await ensurePeriodicSyncAlarm(true);
-      void triggerZenbaseSync({
-        manual: false,
-        mode: 'delta',
-        reason: 'startup',
-      });
+      const stats = await readCurrentOutboxStats();
+      if (stats.count > 0) {
+        scheduleDebouncedSyncPush(false);
+      }
     }
   })();
 });
 
-// Bootstrap à l'activation du Service Worker
+// Bootstrap à l'activation du Service Worker (0 polling périodique)
 void (async () => {
+  await clearLegacyPeriodicSyncAlarm();
   const session = await getStoredAuthSession();
   const settings = await readSyncSettings();
   if (session && settings.autoSync) {
-    await restorePersistedDirtyDomains();
-    await ensurePeriodicSyncAlarm(true);
-    // Si des modifications locales avaient été mises en attente avant mise en veille du SW, les pousser
-    if (pendingDirtyDomains.size > 0) {
-      scheduleDebouncedSyncPush();
+    const stats = await readCurrentOutboxStats();
+    // Si des mutations locales étaient restées en attente avant mise en veille du SW, les pousser
+    if (stats.count > 0) {
+      scheduleDebouncedSyncPush(false);
     }
   }
 })();
