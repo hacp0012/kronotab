@@ -1,15 +1,15 @@
-# KronoTab — Guide général de l'application
+# Kronote — Guide général de l'application
 
 > Navigation : **Application (Global)** · [Timers](./timers.md) · [Todos](./todos.md) · [Notes](./notes.md)
 
-**KronoTab** est un espace de productivité tout-en-un intégré à Google Chrome, combinant **Focus Timers**, **Multi-Todos**, **Notepad enrichi** et **Tableaux Kanban**, avec synchronisation temps réel entre toutes vos fenêtres.
+**Kronote** est un espace de productivité tout-en-un intégré à Google Chrome, combinant **Focus Timers**, **Multi-Todos**, **Notepad enrichi** et **Tableaux Kanban**, avec synchronisation temps réel entre toutes vos fenêtres.
 
 ---
 
 ## 1. Modes d'ouverture
 
 ### Panneau latéral Chrome (Side Panel)
-- Cliquez sur l'icône **KronoTab** dans la barre d'outils de Chrome pour ouvrir l'application dans le panneau latéral.
+- Cliquez sur l'icône **Kronote** dans la barre d'outils de Chrome pour ouvrir l'application dans le panneau latéral.
 - Le panneau reste ouvert à côté de vos pages web lorsque vous changez d'onglet.
 
 ### Fenêtre indépendante (détachée)
@@ -17,7 +17,7 @@
 - Lorsque l'application est déjà ouverte en fenêtre indépendante (ou dans un onglet), cette action est automatiquement masquée afin de garder le menu épuré.
 
 ### Raccourci Bureau Windows (Mode Application)
-Pour lancer KronoTab directement depuis votre Bureau ou votre barre des tâches Windows :
+Pour lancer Kronote directement depuis votre Bureau ou votre barre des tâches Windows :
 1. Ouvrez le menu **`⋮` → À propos & Tutoriel Raccourci**.
 2. Copiez la commande pré-remplie avec l'identifiant de votre extension :
    ```text
@@ -29,7 +29,7 @@ Pour lancer KronoTab directement depuis votre Bureau ou votre barre des tâches 
 
 ## 2. Conservation des dimensions des fenêtres
 
-Chaque fenêtre flottante de KronoTab mémorise automatiquement ses dimensions dès que vous la redimensionnez :
+Chaque fenêtre flottante de Kronote mémorise automatiquement ses dimensions dès que vous la redimensionnez :
 - **Fenêtre principale indépendante** (`435 × 820 px` par défaut)
 - **Fenêtre Kanban** (`1150 × 760 px` par défaut)
 - **Fenêtre flottante du Minuteur circulaire** (`330 × 420 px` par défaut)
@@ -91,7 +91,7 @@ Cliquez sur le bouton **`Kanban ↗`** dans l'en-tête pour ouvrir la fenêtre M
 
 ## 6. Compte et profil utilisateur (Fenêtre flottante dédiée)
 
-Un bouton dédié dans la barre d'application (*AppBar*, icône utilisateur ou photo de profil une fois connecté) ouvre une **fenêtre flottante dédiée** (`account.html`) au compte et au profil, synchronisée en temps réel avec toutes les fenêtres KronoTab :
+Un bouton dédié dans la barre d'application (*AppBar*, icône utilisateur ou photo de profil une fois connecté) ouvre une **fenêtre flottante dédiée** (`account.html`) au compte et au profil, synchronisée en temps réel avec toutes les fenêtres Kronote :
 
 - **Connexion** : par **e-mail + mot de passe** ou par **code OTP à 6 chiffres** reçu par e-mail.
 - **Inscription** : création d'un compte avec possibilité d'ajouter directement un **nom d'affichage** et une **photo de profil** (téléversée dans Zenbase Storage et optimisée automatiquement avant l'envoi).

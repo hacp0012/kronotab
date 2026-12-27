@@ -2544,7 +2544,7 @@ export async function flushOutbox(params: {
   for (const { key, entry, payload, res } of outcomes) {
     if (res.error) {
       console.warn(
-        `[KronoTab Sync] Échec upsert (${entry.collection}/${entry.itemId}):`,
+        `[Kronote Sync] Échec upsert (${entry.collection}/${entry.itemId}):`,
         res.error
       );
       if (!firstError) {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   IconCheck,
   IconChevronDown,
@@ -18,6 +18,7 @@ import {
   IconTimer,
   IconTrash,
 } from '../shared/Icons';
+import { Dropdown, DropdownMenu } from '../shared/Dropdown';
 import { Modal } from '../shared/Modal';
 import {
   buildTodosKanbanBoard,
@@ -42,7 +43,6 @@ import {
   TodoTask,
 } from '../shared/types';
 import { useChromeStorage } from '../shared/useChromeStorage';
-import { useClickOutside } from '../shared/useClickOutside';
 import { CHROME_ACCENTS, useTheme } from '../shared/useTheme';
 import { useSyncUiPresence } from '../shared/useSyncUiPresence';
 import {
@@ -126,16 +126,6 @@ export const KanbanApp: React.FC = () => {
   const { themeSettings, setMode, setAccent } = useTheme();
   useSyncUiPresence();
   usePersistWindowBounds('kanban', true);
-
-  const [showThemePicker, setShowThemePicker] = useState<boolean>(false);
-  const themeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const themePickerRef = useRef<HTMLDivElement | null>(null);
-  const closeThemePicker = useCallback(() => setShowThemePicker(false), []);
-  useClickOutside(
-    useMemo(() => [themeButtonRef, themePickerRef], []),
-    showThemePicker,
-    closeThemePicker
-  );
 
   // Persistance des tableaux, des Todos synchronisés, du dernier tableau actif et des modèles
   const [todoLists, setTodoLists] = useChromeStorage<TodoList[]>(
@@ -247,7 +237,6 @@ export const KanbanApp: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('dialog[open]')) return;
-        setShowThemePicker(false);
         setIsAddingColumn(false);
         setEditingColumnId(null);
         setActiveCardFormColId(null);
@@ -1021,11 +1010,11 @@ export const KanbanApp: React.FC = () => {
           <div className="flex items-center gap-2 shrink-0">
             <img
               src="/icons/icon48.png"
-              alt="KronoTab"
+              alt="Kronote"
               className="w-6 h-6 rounded-lg"
             />
             <span className="font-bold text-sm tracking-tight text-md-on-surface">
-              KronoTab
+              Kronote
             </span>
           </div>
 
@@ -1051,28 +1040,30 @@ export const KanbanApp: React.FC = () => {
 
           {/* Filtre par liste Todo uniquement sur le tableau synchronisé */}
           {isTodosBoard && todoLists.length > 1 && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-md-surface text-xs text-md-on-surface shrink-0">
-              <IconFolder size={12} className="text-md-primary" />
-              <select
-                value={todosListFilter}
-                onChange={(e) => setTodosListFilter(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-md-on-surface focus:outline-none cursor-pointer"
-                title="Filtrer les tâches par liste Todo"
-              >
-                <option value="all" className="bg-md-surface text-md-on-surface">
-                  Toutes les listes
-                </option>
-                {todoLists.map((list) => (
-                  <option
-                    key={list.id}
-                    value={list.id}
-                    className="bg-md-surface text-md-on-surface"
-                  >
-                    {list.title} ({list.tasks.length})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Dropdown
+              variant="pill"
+              size="sm"
+              className="shrink-0"
+              leadingIcon={<IconFolder size={12} className="text-md-primary" />}
+              value={todosListFilter}
+              options={[
+                { value: 'all', label: 'Toutes les listes' },
+                ...todoLists.map((list) => ({
+                  value: list.id,
+                  label: list.title,
+                  badge: (
+                    <span className="text-[10px] tabular-nums opacity-70">
+                      {list.tasks.length}
+                    </span>
+                  ),
+                })),
+              ]}
+              onChange={setTodosListFilter}
+              title="Filtrer les tâches par liste Todo"
+              ariaLabel="Filtrer les tâches par liste Todo"
+              triggerClassName="border-transparent"
+              menuClassName="w-52"
+            />
           )}
 
           {/* Bouton + Nouveau Tableau (ouvre la modale avec choix de modèle) */}
@@ -1123,78 +1114,79 @@ export const KanbanApp: React.FC = () => {
           </button>
 
           {/* Bouton Thème */}
-          <div className="relative">
-            <button
-              ref={themeButtonRef}
-              type="button"
-              onClick={() => setShowThemePicker((prev) => !prev)}
-              className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
-                showThemePicker
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'bg-md-surface hover:bg-md-surface-high text-md-on-surface'
-              }`}
-              title="Thème & Couleurs"
-            >
-              <IconPalette size={14} />
-            </button>
-
-            {showThemePicker && (
-              <div
-                ref={themePickerRef}
-                className="krono-menu-enter absolute right-0 mt-2 w-64 p-3 rounded-2xl bg-md-surface-container shadow-2xl z-50 space-y-2.5 border border-md-outline"
+          <DropdownMenu
+            align="end"
+            panelClassName="w-64 p-3 space-y-2.5"
+            ariaLabel="Thème et couleurs"
+            renderTrigger={({ open, ref, style, triggerProps }) => (
+              <button
+                ref={ref}
+                style={style}
+                {...triggerProps}
+                className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
+                  open
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'bg-md-surface hover:bg-md-surface-high text-md-on-surface'
+                }`}
+                title="Thème & Couleurs"
+                aria-label="Thème & Couleurs"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-md-on-surface-variant">
-                    Mode
-                  </span>
-                  <div className="inline-flex rounded-full bg-md-surface p-0.5">
-                    {(
-                      [
-                        { id: 'system', label: 'Auto' },
-                        { id: 'light', label: 'Clair' },
-                        { id: 'dark', label: 'Sombre' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setMode(m.id)}
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                          themeSettings.mode === m.id
-                            ? 'bg-md-primary text-md-on-primary'
-                            : 'text-md-on-surface-variant'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-md-on-surface-variant">
-                    Couleur
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {CHROME_ACCENTS.map((acc) => (
-                      <button
-                        key={acc.id}
-                        type="button"
-                        onClick={() => setAccent(acc.id)}
-                        style={{ backgroundColor: acc.swatch }}
-                        className={`w-4 h-4 rounded-full transition-transform ${
-                          themeSettings.accent === acc.id
-                            ? 'ring-2 ring-md-on-surface scale-110'
-                            : 'opacity-75 hover:opacity-100'
-                        }`}
-                        title={acc.label}
-                      />
-                    ))}
-                  </div>
+                <IconPalette size={14} />
+              </button>
+            )}
+          >
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-md-on-surface-variant">
+                  Mode
+                </span>
+                <div className="inline-flex rounded-full bg-md-surface p-0.5">
+                  {(
+                    [
+                      { id: 'system', label: 'Auto' },
+                      { id: 'light', label: 'Clair' },
+                      { id: 'dark', label: 'Sombre' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setMode(m.id)}
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        themeSettings.mode === m.id
+                          ? 'bg-md-primary text-md-on-primary'
+                          : 'text-md-on-surface-variant'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-            )}
-          </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-md-on-surface-variant">
+                  Couleur
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {CHROME_ACCENTS.map((acc) => (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setAccent(acc.id)}
+                      style={{ backgroundColor: acc.swatch }}
+                      className={`w-4 h-4 rounded-full transition-transform ${
+                        themeSettings.accent === acc.id
+                          ? 'ring-2 ring-md-on-surface scale-110'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                      title={acc.label}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </DropdownMenu>
 
           {!isTodosBoard &&
             (!isAddingColumn ? (
@@ -1752,22 +1744,19 @@ export const KanbanApp: React.FC = () => {
                       {isTodosBoard ? (
                         <div className="space-y-2">
                           <div className="flex items-center gap-1.5">
-                            <select
+                            <Dropdown
+                              variant="subtle"
+                              size="sm"
+                              className="flex-1 min-w-0"
                               value={cardTodoListId}
-                              onChange={(e) => setCardTodoListId(e.target.value)}
-                              className="flex-1 bg-md-surface-container rounded-lg px-2.5 py-1 text-xs text-md-on-surface focus:outline-none"
+                              options={todoLists.map((list) => ({
+                                value: list.id,
+                                label: list.title,
+                              }))}
+                              onChange={setCardTodoListId}
                               title="Liste de tâches"
-                            >
-                              {todoLists.map((list) => (
-                                <option
-                                  key={list.id}
-                                  value={list.id}
-                                  className="bg-md-surface text-md-on-surface"
-                                >
-                                  {list.title}
-                                </option>
-                              ))}
-                            </select>
+                              ariaLabel="Liste de tâches"
+                            />
                             <div className="relative w-20">
                               <input
                                 type="number"

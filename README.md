@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="public/icons/icon128.png" alt="KronoTab Logo" width="110" height="110" />
+  <img src="public/icons/icon128.png" alt="Kronote Logo" width="110" height="110" />
 
-  # KronoTab
+  # Kronote
 
   **The All-in-One Productivity Workspace Built for Google Chrome**  
   *Circular Focus Timers • Multi-Todos & Subtasks • Full-Screen Rich Notepad • Multi-Kanban Boards*
@@ -13,14 +13,14 @@
 
   <br />
 
-  <img src="screenshot.png" alt="KronoTab Overview" width="100%" />
+  <img src="screenshot.png" alt="Kronote Overview" width="100%" />
 </div>
 
 ---
 
 ## Overview
 
-**KronoTab** is a modern Chrome Extension (Manifest V3) designed to centralize your daily workflow without ever leaving your browser — or directly from your Windows desktop as a standalone application.
+**Kronote** is a modern Chrome Extension (Manifest V3) designed to centralize your daily workflow without ever leaving your browser — or directly from your Windows desktop as a standalone application.
 
 Crafted with a **Material Design 3 Flat (*Material You*)** interface and **Google Sans** typography, it synchronizes all your data in real time across the Chrome `Side Panel`, the floating circular timer, and the dedicated Kanban window using `chrome.storage.local`.
 
@@ -77,21 +77,21 @@ Crafted with a **Material Design 3 Flat (*Material You*)** interface and **Googl
 2. Enable **Developer mode** in the top-right corner.
 3. Click **Load unpacked**.
 4. Select the **`dist/`** folder located in the project root.
-5. Click the **KronoTab** icon in your Chrome toolbar to open the Side Panel.
+5. Click the **Kronote** icon in your Chrome toolbar to open the Side Panel.
 
 ---
 
-## Tip: Launch KronoTab as a Standalone Desktop App
+## Tip: Launch Kronote as a Standalone Desktop App
 
-You can create a shortcut on your Windows Desktop to launch **KronoTab** in its own dedicated window (**435 × 820 px**) without opening a full browser window:
+You can create a shortcut on your Windows Desktop to launch **Kronote** in its own dedicated window (**435 × 820 px**) without opening a full browser window:
 
-1. Copy your Extension ID from `chrome://extensions/` (or open the **⋮ → About & Shortcut Tutorial** menu inside KronoTab to copy the pre-filled command in one click).
+1. Copy your Extension ID from `chrome://extensions/` (or open the **⋮ → About & Shortcut Tutorial** menu inside Kronote to copy the pre-filled command in one click).
 2. Right-click on your Windows Desktop → **New** → **Shortcut**.
 3. Paste the following command, replacing `[EXTENSION_ID]` with yours:
    ```text
    "C:\Program Files\Google\Chrome\Application\chrome.exe" --app="chrome-extension://[EXTENSION_ID]/sidepanel.html?standalone=1" --window-size=435,820
    ```
-4. Name the shortcut **KronoTab** and pin it to your Windows taskbar.
+4. Name the shortcut **Kronote** and pin it to your Windows taskbar.
 
 ---
 
@@ -99,7 +99,7 @@ You can create a shortcut on your Windows Desktop to launch **KronoTab** in its 
 
 ### Native Integration in Chrome Side Panel (Dark Mode & Notepad)
 <div align="center">
-  <img src="assets/image_3.png" alt="KronoTab inside Google Chrome Side Panel" width="100%" />
+  <img src="assets/image_3.png" alt="Kronote inside Google Chrome Side Panel" width="100%" />
 </div>
 
 <br />

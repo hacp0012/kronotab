@@ -208,7 +208,7 @@ async function ensureOffscreenDocument(): Promise<void> {
       url: 'offscreen.html',
       reasons: [chrome.offscreen.Reason.AUDIO_PLAYBACK],
       justification:
-        'Lecture de la sonnerie du minuteur KronoTab même lorsque le panneau latéral est fermé.',
+        'Lecture de la sonnerie du minuteur Kronote même lorsque le panneau latéral est fermé.',
     })
     .catch(() => {
       // Le document offscreen existe déjà
@@ -423,7 +423,7 @@ function finalizeExpiredTimer(timerId: string): void {
         chrome.notifications.create(`${NOTIF_PREFIX}${timerId}`, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-          title: 'KronoTab — Minuteur terminé !',
+          title: 'Kronote — Minuteur terminé !',
           message: `La session « ${targetTimer.label} » est terminée.`,
           priority: 2,
           requireInteraction: true,
@@ -506,7 +506,7 @@ function enqueueRealtimeDbEvent(
     .then(() => handleRealtimeDbEvent(collection, event))
     .catch((err) => {
       console.warn(
-        `[KronoTab Sync] Erreur file Realtime (${collection}):`,
+        `[Kronote Sync] Erreur file Realtime (${collection}):`,
         err
       );
     });
@@ -577,7 +577,7 @@ async function handleRealtimeDbEvent(
     }
   } catch (err) {
     console.warn(
-      `[KronoTab Sync] Erreur application événement Realtime (${collection}):`,
+      `[Kronote Sync] Erreur application événement Realtime (${collection}):`,
       err
     );
   }
@@ -711,7 +711,7 @@ async function ensureRealtimeSubscription(
         syncMode: getCurrentSyncMode(),
       });
       console.info(
-        '[KronoTab Sync] WebSocket Realtime indisponible (aucun polling lancé):',
+        '[Kronote Sync] WebSocket Realtime indisponible (aucun polling lancé):',
         err instanceof Error ? err.message : err
       );
     }
@@ -1267,7 +1267,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       }
     })
     .catch((err) => {
-      console.warn('[KronoTab Sync] Erreur détection changement local:', err);
+      console.warn('[Kronote Sync] Erreur détection changement local:', err);
     });
 });
 

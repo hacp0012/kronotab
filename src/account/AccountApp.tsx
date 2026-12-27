@@ -517,12 +517,12 @@ export const AccountApp: React.FC = () => {
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src="/icons/icon48.png"
-            alt="KronoTab"
+            alt="Kronote"
             className="w-6 h-6 rounded-lg shrink-0"
           />
           <div className="min-w-0">
             <h1 className="text-[13px] font-bold tracking-tight leading-tight truncate">
-              {session ? 'Compte & Profil' : 'Compte KronoTab'}
+              {session ? 'Compte & Profil' : 'Compte Kronote'}
             </h1>
             <p className="text-[10px] text-md-on-surface-variant truncate">
               {session
@@ -612,7 +612,7 @@ export const AccountApp: React.FC = () => {
 
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs font-bold text-md-on-surface truncate">
-                  {session.profile?.display_name || 'Utilisateur KronoTab'}
+                  {session.profile?.display_name || 'Utilisateur Kronote'}
                 </p>
                 <p className="text-[11px] text-md-on-surface-variant truncate">
                   {session.user.email}

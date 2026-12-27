@@ -10,6 +10,7 @@ import {
   IconRotateCcw,
   IconVolume,
 } from '../shared/Icons';
+import { Dropdown } from '../shared/Dropdown';
 import {
   DEFAULT_TIMERS,
   TIMER_SOUNDS,
@@ -222,27 +223,35 @@ export const TimerWidgetApp: React.FC = () => {
         <div className="flex items-center gap-1.5 min-w-0">
           <img
             src="/icons/icon32.png"
-            alt="KronoTab"
+            alt="Kronote"
             className="w-4 h-4 rounded"
           />
           <span className="text-xs font-bold tracking-tight truncate">
-            KronoTab Timer
+            Kronote Timer
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           {timers.length > 1 && activeTimer && (
-            <select
+            <Dropdown
+              variant="pill"
+              size="xs"
+              align="end"
               value={activeTimer.id}
-              onChange={(e) => setSelectedTimerId(e.target.value)}
-              className="bg-md-surface border border-md-outline rounded-full px-2 py-0.5 text-[11px] font-medium text-md-on-surface max-w-[125px] truncate focus:outline-none"
-            >
-              {timers.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
+              options={timers.map((t) => ({
+                value: t.id,
+                label: t.label,
+                badge: (
+                  <span className="text-[10px] font-mono opacity-75">
+                    {formatSeconds(t.remainingSeconds)}
+                  </span>
+                ),
+              }))}
+              onChange={setSelectedTimerId}
+              ariaLabel="Sélectionner un minuteur"
+              triggerClassName="max-w-[130px]"
+              menuClassName="w-52"
+            />
           )}
 
           <button

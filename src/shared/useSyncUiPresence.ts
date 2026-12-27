@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 export const KRONOTAB_UI_PORT_NAME = 'kronotab-ui';
 
 /**
- * Signale au Service Worker (background.ts) qu'une fenêtre UI KronoTab est active.
+ * Signale au Service Worker (background.ts) qu'une fenêtre UI Kronote est active.
  * Permet d'activer la connexion Realtime SDK uniquement lorsqu'au moins une vue est ouverte
  * et de basculer en veille réseau dès que toutes les fenêtres sont fermées.
  */

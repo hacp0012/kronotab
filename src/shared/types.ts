@@ -356,7 +356,7 @@ export const DEFAULT_NOTES: NoteItem[] = [
     id: 'note_welcome',
     title: 'Idées & Notes rapides',
     content:
-      '<p>Bienvenue dans le <b>Notepad plein écran</b> de KronoTab !</p><ul><li>Sélectionnez du texte et utilisez la barre inférieure pour changer sa <b>couleur</b>, le <b>surligner</b> ou <b>effacer sa mise en forme</b>.</li><li>Votre dernière note consultée reste automatiquement affichée lorsque vous changez d\'onglet.</li></ul>',
+      '<p>Bienvenue dans le <b>Notepad plein écran</b> de Kronote !</p><ul><li>Sélectionnez du texte et utilisez la barre inférieure pour changer sa <b>couleur</b>, le <b>surligner</b> ou <b>effacer sa mise en forme</b>.</li><li>Votre dernière note consultée reste automatiquement affichée lorsque vous changez d\'onglet.</li></ul>',
     pinned: true,
     color: 'amber',
     updatedAt: Date.now() - 600_000,
@@ -379,7 +379,7 @@ export const DEFAULT_TODO_LISTS: TodoList[] = [
     tasks: [
       {
         id: 'task_1',
-        text: "Configurer l'espace de travail KronoTab",
+        text: "Configurer l'espace de travail Kronote",
         description: 'Personnaliser le thème Ambre et découvrir les raccourcis rapides.',
         durationMinutes: 25,
         status: 'in_progress',

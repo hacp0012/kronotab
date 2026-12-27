@@ -9,7 +9,7 @@ const soundsDir = path.join(rootDir, 'public', 'sounds');
 // Les dossiers public/icons et public/sounds existent déjà
 
 // ============================================================================
-// 1. GÉNÉRATEUR D'ICÔNES PNG (Material Design 3 Flat - KronoTab)
+// 1. GÉNÉRATEUR D'ICÔNES PNG (Material Design 3 Flat - Kronote)
 // ============================================================================
 function crc32(buf) {
   let crc = 0xffffffff;

@@ -1,4 +1,4 @@
-# KronoTab — Guide d'utilisation des Notes
+# Kronote — Guide d'utilisation des Notes
 
 > Navigation : [Application (Global)](./app.md) · [Timers](./timers.md) · [Todos](./todos.md) · **Notes**
 
@@ -11,7 +11,7 @@ L'onglet **Notes** offre un bloc-notes plein écran sans bordure avec sauvegarde
 - **Création** : cliquez sur **`+ Note`** en bas à gauche pour démarrer une nouvelle note vierge.
 - **Parcourir et rechercher** : cliquez sur **`Notes (N)`** pour ouvrir la modale listant toutes vos notes, avec recherche en temps réel sur les titres et le contenu.
 - **Épingler** : cliquez sur l'icône **Épingle** pour maintenir une note importante en haut de la liste.
-- **Persistance** : votre dernière note consultée reste automatiquement ouverte lorsque vous changez d'onglet ou rouvrez KronoTab.
+- **Persistance** : votre dernière note consultée reste automatiquement ouverte lorsque vous changez d'onglet ou rouvrez Kronote.
 - **Ponts rapides** : transformez la note courante en tâche (**`+ Todo`**) ou en carte Kanban (**`→ Kanban`**) en un clic depuis la barre inférieure.
 
 ---

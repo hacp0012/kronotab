@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "KronoTab",
+  "name": "Kronote",
   "version": "1.2.0",
   "description": "Multi-Todos, Focus Timers circulaires, Notepad et Tableaux Kanban dans votre navigateur.",
   "icons": {
@@ -15,7 +15,7 @@
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "Ouvrir KronoTab",
+    "default_title": "Ouvrir Kronote",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
