@@ -42,6 +42,7 @@ import {
   IconUser,
   IconVolume,
 } from '../shared/Icons';
+import { Dropdown, DropdownMenu } from '../shared/Dropdown';
 import { Modal } from '../shared/Modal';
 import { TruncatedTitle } from '../shared/TruncatedTitle';
 import { getTaskStatus, normalizeTodoLists } from '../shared/todoUtils';
@@ -240,12 +241,10 @@ export const SidePanelApp: React.FC = () => {
   );
 
   const [showThemePicker, setShowThemePicker] = useState<boolean>(false);
-  const [showOptionsMenu, setShowOptionsMenu] = useState<boolean>(false);
   const [isTabBarPinned, setIsTabBarPinned] = useChromeStorage<boolean>(
     'isTabBarPinned',
     true
   );
-  const [showSectionNavMenu, setShowSectionNavMenu] = useState<boolean>(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
   const [aboutModalTab, setAboutModalTab] = useState<AboutModalTab>('tutorial');
 
@@ -269,10 +268,6 @@ export const SidePanelApp: React.FC = () => {
   usePersistWindowBounds('standalone', sidePanelResolved && !isInSidePanel);
 
   // Refs pour fermeture automatique de tous les menus au clic à l'extérieur
-  const optionsButtonRef = useRef<HTMLButtonElement | null>(null);
-  const optionsMenuRef = useRef<HTMLDivElement | null>(null);
-  const sectionNavButtonRef = useRef<HTMLButtonElement | null>(null);
-  const sectionNavMenuRef = useRef<HTMLDivElement | null>(null);
   const themeButtonRef = useRef<HTMLButtonElement | null>(null);
   const themePickerRef = useRef<HTMLDivElement | null>(null);
   const textColorButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -459,26 +454,11 @@ export const SidePanelApp: React.FC = () => {
   const editorRef = useRef<HTMLDivElement | null>(null);
 
   // Fermeture automatique des menus au clic à l'extérieur
-  const closeOptionsMenu = useCallback(() => setShowOptionsMenu(false), []);
-  const closeSectionNavMenu = useCallback(
-    () => setShowSectionNavMenu(false),
-    []
-  );
   const closeThemePicker = useCallback(() => setShowThemePicker(false), []);
   const closeTextColorMenu = useCallback(() => setShowTextColorMenu(false), []);
   const closeHighlightMenu = useCallback(() => setShowHighlightMenu(false), []);
   const closeTaskContextMenu = useCallback(() => setTaskContextMenu(null), []);
 
-  useClickOutside(
-    useMemo(() => [optionsButtonRef, optionsMenuRef], []),
-    showOptionsMenu,
-    closeOptionsMenu
-  );
-  useClickOutside(
-    useMemo(() => [sectionNavButtonRef, sectionNavMenuRef], []),
-    showSectionNavMenu,
-    closeSectionNavMenu
-  );
   useClickOutside(
     useMemo(() => [themeButtonRef, themePickerRef], []),
     showThemePicker,
@@ -508,8 +488,13 @@ export const SidePanelApp: React.FC = () => {
         if (document.querySelector('dialog[open]')) return;
         e.preventDefault();
         e.stopPropagation();
-        setShowOptionsMenu(false);
-        setShowSectionNavMenu(false);
+        document.querySelectorAll<HTMLElement>('[popover]').forEach((el) => {
+          try {
+            if (el.matches(':popover-open')) el.hidePopover();
+          } catch {
+            // ignore
+          }
+        });
         setShowThemePicker(false);
         setShowTextColorMenu(false);
         setShowHighlightMenu(false);
@@ -528,8 +513,6 @@ export const SidePanelApp: React.FC = () => {
 
       if (e.key === 'Escape') {
         if (document.querySelector('dialog[open]')) return;
-        setShowOptionsMenu(false);
-        setShowSectionNavMenu(false);
         setShowThemePicker(false);
         setShowTextColorMenu(false);
         setShowHighlightMenu(false);
@@ -1777,6 +1760,16 @@ export const SidePanelApp: React.FC = () => {
     handleUpdateCurrentNote({ content: editorRef.current.innerHTML });
   };
 
+  const handleTogglePinNote = (noteId: string) => {
+    setNotes((prev) =>
+      prev.map((n) =>
+        n.id === noteId
+          ? { ...n, pinned: !n.pinned, updatedAt: Date.now() }
+          : n
+      )
+    );
+  };
+
   const handleDeleteNote = (noteId: string) => {
     if (notes.length <= 1) {
       showToast('Conservez au moins une note.');
@@ -1812,61 +1805,6 @@ export const SidePanelApp: React.FC = () => {
     showToast(
       `Minuteur (${formatSeconds(durationSeconds)}) lancé dans la fenêtre flottante.`
     );
-  };
-
-  const handleSendNoteToTodo = (note: NoteItem) => {
-    const plain = stripHtml(note.content).trim();
-    const text =
-      note.title.trim() || plain.split('\n')[0]?.trim() || 'Note sans titre';
-    const newTask: TodoTask = {
-      id: `task_${Date.now()}`,
-      text,
-      description: plain.slice(0, 200),
-      status: 'not_started',
-      completed: false,
-      priority: 'medium',
-      createdAt: Date.now(),
-    };
-    setTodoLists((prev) =>
-      prev.map((list) =>
-        list.id === currentTodoList.id
-          ? { ...list, tasks: [newTask, ...list.tasks] }
-          : list
-      )
-    );
-    showToast(`Ajouté dans la liste « ${currentTodoList.title} »`);
-  };
-
-  const handleSendNoteToKanban = (note: NoteItem) => {
-    if (customKanbanBoards.length === 0) {
-      handleSendNoteToTodo(note);
-      return;
-    }
-    const targetBoard =
-      customKanbanBoards.find((b) => b.id === activeKanbanId) ||
-      customKanbanBoards[0];
-
-    const plain = stripHtml(note.content).trim();
-    const newCard = {
-      id: `card_${Date.now()}`,
-      title: note.title.trim() || 'Note sans titre',
-      description: plain.slice(0, 240),
-      tag: 'Note',
-      color: 'amber' as const,
-    };
-
-    setKanbans((prevBoards) =>
-      prevBoards.map((board) => {
-        if (board.id !== targetBoard.id) return board;
-        return {
-          ...board,
-          columns: board.columns.map((col, idx) =>
-            idx === 0 ? { ...col, cards: [newCard, ...col.cards] } : col
-          ),
-        };
-      })
-    );
-    showToast(`Note envoyée vers « ${targetBoard.title} »`);
   };
 
   // Une fois terminée, une tâche disparaît de la liste principale et n'est visible que dans le filtre "Terminées"
@@ -1907,145 +1845,157 @@ export const SidePanelApp: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0 relative">
             <img
               src="/icons/icon48.png"
-              alt="KronoTab"
+              alt="Kronote"
               className="w-7 h-7 rounded-xl shrink-0"
             />
             {isTabBarPinned ? (
               <div className="min-w-0">
                 <h1 className="text-sm font-bold tracking-tight text-md-on-surface leading-none truncate">
-                  KronoTab
+                  Kronote
                 </h1>
                 <p className="text-[10px] text-md-on-surface-variant mt-0.5 truncate">
                   Workspace Productivité
                 </p>
               </div>
             ) : (
-              <>
-                <button
-                  ref={sectionNavButtonRef}
-                  type="button"
-                  onClick={() => {
-                    setShowSectionNavMenu((prev) => !prev);
-                    setShowOptionsMenu(false);
-                    setShowThemePicker(false);
-                  }}
-                  aria-expanded={showSectionNavMenu}
-                  aria-haspopup="menu"
-                  title="Changer de section ou réépingler la barre d'onglets"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-                    showSectionNavMenu
-                      ? 'bg-md-primary-container text-md-on-primary-container'
-                      : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface'
-                  }`}
-                >
-                  {activeTab === 'timers' && <IconTimer size={14} className="text-md-primary" />}
-                  {activeTab === 'todos' && <IconCheckCircle size={14} className="text-md-primary" />}
-                  {activeTab === 'notes' && <IconNote size={14} className="text-md-primary" />}
-                  <span>
-                    {activeTab === 'timers'
-                      ? 'Timers'
-                      : activeTab === 'todos'
-                      ? 'Todos'
-                      : 'Notes'}
-                  </span>
-                  {activeTab === 'timers' && runningTimersCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-md-primary text-md-on-primary">
-                      {runningTimersCount}
-                    </span>
-                  )}
-                  <IconChevronDown
-                    size={13}
-                    className={`text-md-on-surface-variant transition-transform duration-150 ${
-                      showSectionNavMenu ? 'rotate-180' : ''
+              <DropdownMenu
+                align="start"
+                panelClassName="w-56"
+                ariaLabel="Changer de section"
+                onOpenChange={(next) => {
+                  if (next) setShowThemePicker(false);
+                }}
+                items={[
+                  {
+                    id: 'todos',
+                    label: 'Todos',
+                    icon: (
+                      <span
+                        className={
+                          activeTab === 'todos'
+                            ? 'text-md-on-primary-container'
+                            : 'text-md-primary'
+                        }
+                      >
+                        <IconCheckCircle size={14} />
+                      </span>
+                    ),
+                    active: activeTab === 'todos',
+                    badge: (
+                      <>
+                        {pendingTodosCount > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-md-surface text-md-on-surface-variant">
+                            {pendingTodosCount}
+                          </span>
+                        )}
+                        {activeTab === 'todos' && <IconCheck size={12} />}
+                      </>
+                    ),
+                    onSelect: () => setActiveTab('todos'),
+                  },
+                  {
+                    id: 'timers',
+                    label: 'Timers',
+                    icon: (
+                      <span
+                        className={
+                          activeTab === 'timers'
+                            ? 'text-md-on-primary-container'
+                            : 'text-md-primary'
+                        }
+                      >
+                        <IconTimer size={14} />
+                      </span>
+                    ),
+                    active: activeTab === 'timers',
+                    badge: (
+                      <>
+                        {runningTimersCount > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-md-primary text-md-on-primary">
+                            {runningTimersCount}
+                          </span>
+                        )}
+                        {activeTab === 'timers' && <IconCheck size={12} />}
+                      </>
+                    ),
+                    onSelect: () => setActiveTab('timers'),
+                  },
+                  {
+                    id: 'notes',
+                    label: 'Notes',
+                    icon: (
+                      <span
+                        className={
+                          activeTab === 'notes'
+                            ? 'text-md-on-primary-container'
+                            : 'text-md-primary'
+                        }
+                      >
+                        <IconNote size={14} />
+                      </span>
+                    ),
+                    active: activeTab === 'notes',
+                    badge: (
+                      <>
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-md-surface text-md-on-surface-variant">
+                          {notes.length}
+                        </span>
+                        {activeTab === 'notes' && <IconCheck size={12} />}
+                      </>
+                    ),
+                    onSelect: () => setActiveTab('notes'),
+                  },
+                  {
+                    id: 'pin_tab_bar',
+                    label: "Épingler la barre d'onglets",
+                    icon: <IconPin size={14} className="text-md-primary" />,
+                    dividerBefore: true,
+                    onSelect: () => setIsTabBarPinned(true),
+                  },
+                ]}
+                renderTrigger={({ open, ref, style, triggerProps }) => (
+                  <button
+                    ref={ref}
+                    style={style}
+                    {...triggerProps}
+                    title="Changer de section ou réépingler la barre d'onglets"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                      open
+                        ? 'bg-md-primary-container text-md-on-primary-container'
+                        : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface'
                     }`}
-                  />
-                </button>
-
-                {showSectionNavMenu && (
-                  <div
-                    ref={sectionNavMenuRef}
-                    className="krono-menu-enter absolute left-0 top-10 w-56 rounded-2xl bg-md-surface-container border border-md-outline shadow-2xl py-1.5 z-50"
                   >
-                    {(
-                      [
-                        {
-                          id: 'todos',
-                          label: 'Todos',
-                          icon: <IconCheckCircle size={14} />,
-                          badge: pendingTodosCount > 0 ? pendingTodosCount : null,
-                          highlight: false,
-                        },
-                        {
-                          id: 'timers',
-                          label: 'Timers',
-                          icon: <IconTimer size={14} />,
-                          badge: runningTimersCount > 0 ? runningTimersCount : null,
-                          highlight: runningTimersCount > 0,
-                        },
-                        {
-                          id: 'notes',
-                          label: 'Notes',
-                          icon: <IconNote size={14} />,
-                          badge: notes.length,
-                          highlight: false,
-                        },
-                      ] as const
-                    ).map((sec) => {
-                      const isActive = activeTab === sec.id;
-                      return (
-                        <button
-                          key={sec.id}
-                          type="button"
-                          onClick={() => {
-                            setActiveTab(sec.id);
-                            setShowSectionNavMenu(false);
-                          }}
-                          className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
-                            isActive
-                              ? 'bg-md-primary-container/65 text-md-on-primary-container'
-                              : 'text-md-on-surface hover:bg-md-surface-high'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <span className={isActive ? 'text-md-on-primary-container' : 'text-md-primary'}>
-                              {sec.icon}
-                            </span>
-                            <span>{sec.label}</span>
-                          </span>
-                          <span className="flex items-center gap-1.5">
-                            {sec.badge !== null && (
-                              <span
-                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                                  sec.highlight
-                                    ? 'bg-md-primary text-md-on-primary'
-                                    : 'bg-md-surface text-md-on-surface-variant'
-                                }`}
-                              >
-                                {sec.badge}
-                              </span>
-                            )}
-                            {isActive && <IconCheck size={12} />}
-                          </span>
-                        </button>
-                      );
-                    })}
-
-                    <div className="h-px bg-md-outline my-1" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsTabBarPinned(true);
-                        setShowSectionNavMenu(false);
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-md-on-surface hover:bg-md-surface-high flex items-center gap-2.5 transition-colors"
-                    >
-                      <IconPin size={14} className="text-md-primary" />
-                      <span>Épingler la barre d'onglets</span>
-                    </button>
-                  </div>
+                    {activeTab === 'timers' && (
+                      <IconTimer size={14} className="text-md-primary" />
+                    )}
+                    {activeTab === 'todos' && (
+                      <IconCheckCircle size={14} className="text-md-primary" />
+                    )}
+                    {activeTab === 'notes' && (
+                      <IconNote size={14} className="text-md-primary" />
+                    )}
+                    <span>
+                      {activeTab === 'timers'
+                        ? 'Timers'
+                        : activeTab === 'todos'
+                        ? 'Todos'
+                        : 'Notes'}
+                    </span>
+                    {activeTab === 'timers' && runningTimersCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-md-primary text-md-on-primary">
+                        {runningTimersCount}
+                      </span>
+                    )}
+                    <IconChevronDown
+                      size={13}
+                      aria-hidden="true"
+                      className={`text-md-on-surface-variant transition-transform duration-150 ${
+                        open ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
                 )}
-              </>
+              />
             )}
           </div>
 
@@ -2053,9 +2003,7 @@ export const SidePanelApp: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setShowOptionsMenu(false);
                 setShowThemePicker(false);
-                setShowSectionNavMenu(false);
                 void openAccountWindow();
               }}
               aria-label={
@@ -2129,8 +2077,6 @@ export const SidePanelApp: React.FC = () => {
               type="button"
               onClick={() => {
                 setShowThemePicker((prev) => !prev);
-                setShowOptionsMenu(false);
-                setShowSectionNavMenu(false);
               }}
               className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
                 showThemePicker
@@ -2151,75 +2097,63 @@ export const SidePanelApp: React.FC = () => {
               <IconExternalLink size={13} />
             </button>
 
-            <button
-              ref={optionsButtonRef}
-              type="button"
-              onClick={() => {
-                setShowOptionsMenu((prev) => !prev);
-                setShowThemePicker(false);
-                setShowSectionNavMenu(false);
+            <DropdownMenu
+              align="end"
+              panelClassName="w-64"
+              ariaLabel="Menu Options"
+              onOpenChange={(next) => {
+                if (next) setShowThemePicker(false);
               }}
-              className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
-                showOptionsMenu
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface'
-              }`}
-              title="Menu Options"
-            >
-              <IconMoreVertical size={15} />
-            </button>
-
-            {showOptionsMenu && (
-              <div
-                ref={optionsMenuRef}
-                className="krono-menu-enter absolute right-0 top-10 w-64 rounded-2xl bg-md-surface-container border border-md-outline shadow-2xl py-1.5 z-50"
-              >
-                {isInSidePanel && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowOptionsMenu(false);
-                        openStandaloneAppWindow();
-                      }}
-                      className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-md-on-surface hover:bg-md-surface-high flex items-center gap-2.5 transition-colors"
-                    >
-                      <IconPipWindow size={15} className="text-md-primary" />
-                      <span>Lancer dans une fenêtre indépendante</span>
-                    </button>
-                    <div className="h-px bg-md-outline my-1" />
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowOptionsMenu(false);
-                    setIsTabBarPinned((prev) => !prev);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-md-on-surface hover:bg-md-surface-high flex items-center gap-2.5 transition-colors"
-                >
-                  <IconPin size={15} className="text-md-primary" />
-                  <span>
-                    {isTabBarPinned
-                      ? "Masquer la barre d'onglets"
-                      : "Épingler la barre d'onglets"}
-                  </span>
-                </button>
-                <div className="h-px bg-md-outline my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowOptionsMenu(false);
+              items={[
+                ...(isInSidePanel
+                  ? [
+                      {
+                        id: 'standalone',
+                        label: 'Lancer dans une fenêtre indépendante',
+                        icon: (
+                          <IconPipWindow size={15} className="text-md-primary" />
+                        ),
+                        onSelect: () => openStandaloneAppWindow(),
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'toggle_tab_bar',
+                  label: isTabBarPinned
+                    ? "Masquer la barre d'onglets"
+                    : "Épingler la barre d'onglets",
+                  icon: <IconPin size={15} className="text-md-primary" />,
+                  dividerBefore: isInSidePanel,
+                  onSelect: () => setIsTabBarPinned((prev) => !prev),
+                },
+                {
+                  id: 'about',
+                  label: 'À propos & Tutoriel Raccourci',
+                  icon: <IconInfo size={15} className="text-md-primary" />,
+                  dividerBefore: true,
+                  onSelect: () => {
                     setAboutModalTab('tutorial');
                     setIsAboutModalOpen(true);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-md-on-surface hover:bg-md-surface-high flex items-center gap-2.5 transition-colors"
+                  },
+                },
+              ]}
+              renderTrigger={({ open, ref, style, triggerProps }) => (
+                <button
+                  ref={ref}
+                  style={style}
+                  {...triggerProps}
+                  className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
+                    open
+                      ? 'bg-md-primary text-md-on-primary'
+                      : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface'
+                  }`}
+                  title="Menu Options"
+                  aria-label="Menu Options"
                 >
-                  <IconInfo size={15} className="text-md-primary" />
-                  <span>À propos & Tutoriel Raccourci</span>
+                  <IconMoreVertical size={15} />
                 </button>
-              </div>
-            )}
+              )}
+            />
           </div>
         </div>
 
@@ -2367,51 +2301,71 @@ export const SidePanelApp: React.FC = () => {
       )}
 
       {/* ====================================================================
-          ONGLET 1 : MULTI-TIMERS
+          ONGLET 1 : MULTI-TIMERS (Liste épurée sans cartes avec séparateur fin)
           ==================================================================== */}
       {activeTab === 'timers' && (
         <>
-          <main className="flex-1 overflow-y-auto p-3.5 pb-20 space-y-2.5">
+          <main className="flex-1 overflow-y-auto px-3.5 py-2 pb-20">
             {sortedTimers.length === 0 ? (
-              <div className="text-center py-12 px-4 rounded-2xl bg-md-surface-container text-md-on-surface-variant text-xs">
-                Aucun minuteur configuré. Cliquez sur{' '}
-                <b>+ Nouveau Minuteur</b> en bas de l'écran.
+              <div className="py-14 px-4 flex flex-col items-center justify-center text-center gap-2">
+                <div className="w-10 h-10 rounded-full bg-md-surface-container flex items-center justify-center text-md-on-surface-variant/60">
+                  <IconTimer size={20} />
+                </div>
+                <p className="text-xs font-semibold text-md-on-surface">
+                  Aucun minuteur configuré
+                </p>
+                <p className="text-[11px] text-md-on-surface-variant max-w-[230px]">
+                  Cliquez sur <b>+ Nouveau Minuteur</b> en bas pour créer une session Focus.
+                </p>
               </div>
             ) : (
-              sortedTimers.map((timer) => {
-                const exactMs = getExactRemainingMs(timer);
-                const liveRemaining = Math.ceil(exactMs / 1000);
-                const totalMs = timer.durationSeconds * 1000;
-                const smoothRatio =
-                  totalMs > 0
-                    ? Math.min(1, Math.max(0, exactMs / totalMs))
-                    : 0;
+              <section className="divide-y divide-md-outline/80">
+                {sortedTimers.map((timer) => {
+                  const exactMs = getExactRemainingMs(timer);
+                  const liveRemaining = Math.ceil(exactMs / 1000);
+                  const totalMs = timer.durationSeconds * 1000;
+                  const smoothRatio =
+                    totalMs > 0
+                      ? Math.min(1, Math.max(0, exactMs / totalMs))
+                      : 0;
 
-                const isRunning = timer.status === 'running';
-                const isFinished =
-                  timer.status === 'finished' || Boolean(timer.ringing);
-                const isPaused = timer.status === 'paused';
+                  const isRunning = timer.status === 'running';
+                  const isFinished =
+                    timer.status === 'finished' || Boolean(timer.ringing);
+                  const isPaused = timer.status === 'paused';
 
-                const ringSize = 54;
-                const stroke = 4.5;
-                const r = (ringSize - stroke) / 2;
-                const circ = 2 * Math.PI * r;
-                const offset = circ * (1 - smoothRatio);
+                  const ringSize = 48;
+                  const stroke = 4;
+                  const r = (ringSize - stroke) / 2;
+                  const circ = 2 * Math.PI * r;
+                  const offset = circ * (1 - smoothRatio);
 
-                return (
-                  <div
-                    key={timer.id}
-                    className={`rounded-2xl p-3.5 border transition-colors ${
-                      timer.ringing
-                        ? 'bg-md-primary-container/60 border-md-primary'
-                        : isRunning
-                        ? 'bg-md-primary-container/30 border-md-primary'
-                        : 'bg-md-surface-container border-transparent'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="relative flex items-center justify-center shrink-0">
+                  return (
+                    <div
+                      key={timer.id}
+                      className={`group py-3.5 px-1.5 rounded-xl transition-colors ${
+                        timer.ringing
+                          ? 'bg-md-primary-container/30'
+                          : isRunning
+                          ? 'bg-md-primary-container/15'
+                          : 'hover:bg-md-surface-container/30'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        {/* Repère discret à gauche si en cours ou en sonnerie */}
+                        <span
+                          aria-hidden="true"
+                          className={`w-1 self-stretch rounded-full shrink-0 transition-opacity ${
+                            timer.ringing
+                              ? 'bg-md-primary opacity-100 animate-pulse'
+                              : isRunning
+                              ? 'bg-md-primary opacity-100'
+                              : 'opacity-0'
+                          }`}
+                        />
+
+                        {/* Anneau de progression SVG 60fps */}
+                        <div className="relative flex items-center justify-center shrink-0 mt-0.5">
                           <svg
                             width={ringSize}
                             height={ringSize}
@@ -2437,166 +2391,185 @@ export const SidePanelApp: React.FC = () => {
                               strokeDashoffset={offset}
                             />
                           </svg>
-                          <span className="absolute text-[10px] font-bold text-md-on-surface">
+                          <span className="absolute text-[9.5px] font-bold tabular-nums text-md-on-surface">
                             {Math.round(smoothRatio * 100)}%
                           </span>
                         </div>
 
-                        <div className="min-w-0">
-                          <h3 className="text-xs font-bold text-md-on-surface truncate">
-                            {timer.label}
-                          </h3>
-                          <div className="font-mono text-xl font-bold tracking-wider text-md-on-surface leading-tight mt-0.5">
-                            {formatSeconds(liveRemaining)}
+                        {/* Infos & contrôles */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <h3 className="text-xs font-semibold text-md-on-surface truncate">
+                                  {timer.label}
+                                </h3>
+                                {(timer.ringing || isRunning || isPaused || isFinished) && (
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-semibold shrink-0 ${
+                                      timer.ringing
+                                        ? 'bg-md-primary text-md-on-primary'
+                                        : isRunning
+                                        ? 'bg-md-primary-container text-md-on-primary-container'
+                                        : 'bg-md-surface-container text-md-on-surface-variant'
+                                    }`}
+                                  >
+                                    {timer.ringing
+                                      ? 'Sonnerie'
+                                      : isRunning
+                                      ? 'En cours'
+                                      : isPaused
+                                      ? 'En pause'
+                                      : 'Terminé'}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="font-mono text-[22px] font-bold tracking-tight text-md-on-surface leading-tight mt-0.5 tabular-nums">
+                                {formatSeconds(liveRemaining)}
+                              </div>
+                            </div>
+
+                            {/* Actions secondaires discrètes en haut à droite */}
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openFloatingTimerWindow(timer.id)}
+                                className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors"
+                                title="Ouvrir en fenêtre flottante circulaire"
+                                aria-label="Ouvrir en fenêtre flottante circulaire"
+                              >
+                                <IconPipWindow size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleResetTimer(timer.id)}
+                                className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors"
+                                title="Réinitialiser"
+                                aria-label="Réinitialiser ce minuteur"
+                              >
+                                <IconRotateCcw size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTimer(timer.id)}
+                                className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-500 hover:bg-rose-500/10 transition-all"
+                                title="Supprimer ce minuteur"
+                                aria-label="Supprimer ce minuteur"
+                              >
+                                <IconClose size={13} />
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                            <span className="text-[10px] text-md-on-surface-variant">
-                              {timer.ringing
-                                ? 'Sonnerie en cours !'
-                                : isRunning
-                                ? 'En cours'
-                                : isPaused
-                                ? 'En pause'
-                                : isFinished
-                                ? 'Terminé'
-                                : formatSeconds(timer.durationSeconds)}
-                            </span>
 
-                            <select
-                              value={timer.soundId || DEFAULT_TIMER_SOUND_ID}
-                              onChange={(e) =>
-                                handleChangeTimerSound(
-                                  timer.id,
-                                  e.target.value as TimerSoundId
-                                )
-                              }
-                              className="bg-md-surface border border-md-outline rounded-full px-2 py-0.5 text-[10px] text-md-on-surface-variant focus:outline-none"
-                              title="Sonnerie du minuteur"
-                            >
-                              {TIMER_SOUNDS.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.label}
-                                </option>
-                              ))}
-                            </select>
+                          {/* Ligne inférieure : sonnerie + boucle à gauche, +1m + Démarrer/Pause à droite */}
+                          <div className="flex items-center justify-between gap-2 mt-2">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <Dropdown
+                                variant="ghost"
+                                size="xs"
+                                value={timer.soundId || DEFAULT_TIMER_SOUND_ID}
+                                options={TIMER_SOUNDS.map((s) => ({
+                                  value: s.id,
+                                  label: s.label,
+                                  description: s.description,
+                                }))}
+                                onChange={(val) =>
+                                  handleChangeTimerSound(timer.id, val)
+                                }
+                                title="Sonnerie du minuteur"
+                                ariaLabel="Sonnerie du minuteur"
+                                triggerClassName="text-md-on-surface-variant px-1.5"
+                                menuClassName="w-52"
+                              />
 
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTimerRepeat(timer.id)}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium transition-colors shrink-0 ${
+                                  timer.repeatAlarm
+                                    ? 'bg-md-primary-container/75 text-md-on-primary-container'
+                                    : 'text-md-on-surface-variant hover:bg-md-surface-container'
+                                }`}
+                                title="Répéter la sonnerie en boucle jusqu'à validation"
+                              >
+                                <IconRepeat size={10} />
+                                <span>{timer.repeatAlarm ? 'Boucle' : '1x'}</span>
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleAddOneMinuteToTimer(timer.id)}
+                                className="px-2 py-1 rounded-full bg-md-surface-container hover:bg-md-surface-high text-[10.5px] font-bold text-md-on-surface transition-colors"
+                                title="Ajouter 1 minute (+1 min)"
+                              >
+                                +1m
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTimer(timer.id)}
+                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors ${
+                                  isRunning
+                                    ? 'bg-md-surface-high text-md-on-surface hover:opacity-90'
+                                    : 'bg-md-primary text-md-on-primary hover:opacity-90'
+                                }`}
+                              >
+                                {isRunning ? (
+                                  <>
+                                    <IconPause size={11} />
+                                    <span>Pause</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <IconPlay size={11} />
+                                    <span>
+                                      {isPaused
+                                        ? 'Reprendre'
+                                        : isFinished
+                                        ? 'Relancer'
+                                        : 'Démarrer'}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {(timer.ringing || timer.status === 'finished') && (
+                        <div className="mt-2.5 pl-[60px] flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-md-primary">
+                            <IconBell size={13} className="animate-bounce" />
+                            <span>Temps écoulé !</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleToggleTimerRepeat(timer.id)}
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors ${
-                                timer.repeatAlarm
-                                  ? 'bg-md-primary-container text-md-on-primary-container border-transparent'
-                                  : 'bg-md-surface text-md-on-surface-variant border-md-outline'
-                              }`}
-                              title="Répéter la sonnerie en boucle jusqu'à validation"
+                              onClick={() => handleAcknowledgeTimer(timer.id)}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-md-primary text-md-on-primary text-[11px] font-bold"
                             >
-                              <IconRepeat size={10} />
-                              <span>{timer.repeatAlarm ? 'Boucle' : '1x'}</span>
+                              <IconCheck size={12} />
+                              <span>OK, d'accord</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAddOneMinuteToTimer(timer.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-md-surface border border-md-outline text-md-on-surface text-[11px] font-bold"
+                            >
+                              <IconPlus size={11} />
+                              <span>1 Min</span>
                             </button>
                           </div>
                         </div>
-                      </div>
-
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openFloatingTimerWindow(timer.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-md-surface hover:bg-md-surface-high border border-md-outline text-[10px] font-semibold text-md-on-surface"
-                            title="Afficher dans une petite fenêtre flottante circulaire"
-                          >
-                            <IconPipWindow size={11} />
-                            <span>Flottant</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTimer(timer.id)}
-                            className="p-1 text-md-on-surface-variant hover:text-rose-500"
-                            title="Supprimer ce minuteur"
-                          >
-                            <IconClose size={13} />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleAddOneMinuteToTimer(timer.id)}
-                            className="px-2 py-1 rounded-full bg-md-surface hover:bg-md-surface-high border border-md-outline text-[10px] font-bold text-md-on-surface"
-                            title="Ajouter 1 minute (+1 min)"
-                          >
-                            +1m
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTimer(timer.id)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                              isRunning
-                                ? 'bg-md-surface-high text-md-on-surface'
-                                : 'bg-md-primary text-md-on-primary'
-                            }`}
-                          >
-                            {isRunning ? (
-                              <>
-                                <IconPause size={11} />
-                                <span>Pause</span>
-                              </>
-                            ) : (
-                              <>
-                                <IconPlay size={11} />
-                                <span>
-                                  {isPaused
-                                    ? 'Reprendre'
-                                    : isFinished
-                                    ? 'Relancer'
-                                    : 'Démarrer'}
-                                </span>
-                              </>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleResetTimer(timer.id)}
-                            className="p-1.5 rounded-full bg-md-surface hover:bg-md-surface-high text-md-on-surface-variant"
-                            title="Réinitialiser"
-                          >
-                            <IconRotateCcw size={12} />
-                          </button>
-                        </div>
-                      </div>
+                      )}
                     </div>
-
-                    {(timer.ringing || timer.status === 'finished') && (
-                      <div className="mt-3 pt-2.5 border-t border-md-outline flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-md-primary">
-                          <IconBell size={13} className="animate-bounce" />
-                          <span>Temps écoulé !</span>
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleAcknowledgeTimer(timer.id)}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-md-primary text-md-on-primary text-[11px] font-bold"
-                          >
-                            <IconCheck size={12} />
-                            <span>OK, d'accord</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAddOneMinuteToTimer(timer.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-md-surface border border-md-outline text-md-on-surface text-[11px] font-bold"
-                          >
-                            <IconPlus size={11} />
-                            <span>1 Min</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                  );
+                })}
+              </section>
             )}
           </main>
 
@@ -2643,32 +2616,30 @@ export const SidePanelApp: React.FC = () => {
             className="flex-1 overflow-y-auto px-3 py-3 pb-28 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2 px-0.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 hover:bg-md-surface-container transition-colors">
-                <IconFolder size={13} className="text-md-primary" />
-                <select
-                  value={currentTodoList.id}
-                  onChange={(e) => setActiveTodoListId(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-md-on-surface focus:outline-none cursor-pointer"
-                >
-                  {todoLists.map((list) => (
-                    <option
-                      key={list.id}
-                      value={list.id}
-                      className="bg-md-surface text-md-on-surface"
-                    >
-                      {list.title} (
+              <Dropdown
+                variant="ghost"
+                size="sm"
+                leadingIcon={<IconFolder size={13} className="text-md-primary" />}
+                value={currentTodoList.id}
+                options={todoLists.map((list) => ({
+                  value: list.id,
+                  label: list.title,
+                  badge: (
+                    <span className="text-[10px] tabular-nums opacity-70">
                       {
                         list.tasks.filter(
                           (t) => getTaskStatus(t) !== 'completed'
                         ).length
                       }
-                      )
-                    </option>
-                  ))}
-                </select>
-              </div>
+                    </span>
+                  ),
+                }))}
+                onChange={setActiveTodoListId}
+                ariaLabel="Liste de tâches active"
+                menuClassName="w-52"
+              />
 
-              {completedTasksCount > 0 && todoFilter === 'completed' && (
+              {completedTasksCount > 0 && todoFilter === 'completed' ? (
                 <button
                   type="button"
                   onClick={handleClearCompletedTasks}
@@ -2677,45 +2648,81 @@ export const SidePanelApp: React.FC = () => {
                   <IconTrash size={12} />
                   <span>Vider terminées</span>
                 </button>
+              ) : (
+                currentTodoList.tasks.length > 0 && (
+                  <span className="text-[10.5px] font-medium text-md-on-surface-variant tabular-nums">
+                    {completedTasksCount}/{currentTodoList.tasks.length} terminée
+                    {completedTasksCount > 1 ? 's' : ''}
+                  </span>
+                )
               )}
             </div>
 
-            {/* 3 filtres distincts et sans doublon : Actives / En cours / Terminées */}
-            <div className="grid grid-cols-3 gap-1 bg-md-surface-container/70 p-0.5 rounded-full">
+            {/* Barre de filtres soulignée minimaliste */}
+            <div className="flex items-center gap-4 border-b border-md-outline px-1">
               {(
                 [
-                  { id: 'active', label: `Actives (${pendingTodosCount})` },
-                  { id: 'in_progress', label: `En cours (${inProgressTodosCount})` },
+                  { id: 'active', label: 'Actives', count: pendingTodosCount },
+                  {
+                    id: 'in_progress',
+                    label: 'En cours',
+                    count: inProgressTodosCount,
+                  },
                   {
                     id: 'completed',
-                    label: `Terminées (${completedTasksCount})`,
+                    label: 'Terminées',
+                    count: completedTasksCount,
                   },
-                ] as { id: TodoFilter; label: string }[]
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setTodoFilter(tab.id)}
-                  className={`py-1 px-2 rounded-full text-[10.5px] font-semibold truncate transition-colors ${
-                    todoFilter === tab.id
-                      ? 'bg-md-surface text-md-on-surface shadow-sm'
-                      : 'text-md-on-surface-variant hover:text-md-on-surface'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+                ] as { id: TodoFilter; label: string; count: number }[]
+              ).map((tab) => {
+                const isSelected = todoFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setTodoFilter(tab.id)}
+                    className={`relative pb-2 pt-0.5 inline-flex items-center gap-1.5 text-[11.5px] transition-colors border-b-2 -mb-px ${
+                      isSelected
+                        ? 'border-md-primary text-md-on-surface font-semibold'
+                        : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface font-medium'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full tabular-nums ${
+                        isSelected
+                          ? 'bg-md-primary-container text-md-on-primary-container font-bold'
+                          : 'bg-md-surface-container text-md-on-surface-variant'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Liste épurée des tâches & sous-tâches réellement imbriquées */}
-            <section className="divide-y divide-md-outline-subtle">
+            {/* Liste épurée des tâches & sous-tâches sans cartes avec séparateur fin */}
+            <section className="divide-y divide-md-outline/80">
               {filteredTasks.length === 0 ? (
-                <div className="text-center py-12 px-4 text-md-on-surface-variant text-xs">
-                  {todoFilter === 'completed'
-                    ? 'Aucune tâche terminée.'
-                    : todoFilter === 'in_progress'
-                    ? 'Aucune tâche en cours.'
-                    : 'Aucune tâche active. Cliquez sur + Nouvelle tâche en bas.'}
+                <div className="py-14 px-4 flex flex-col items-center justify-center text-center gap-2">
+                  <div className="w-10 h-10 rounded-full bg-md-surface-container flex items-center justify-center text-md-on-surface-variant/60">
+                    <IconCheckCircle size={20} />
+                  </div>
+                  <p className="text-xs font-semibold text-md-on-surface">
+                    {todoFilter === 'completed'
+                      ? 'Aucune tâche terminée'
+                      : todoFilter === 'in_progress'
+                      ? 'Aucune tâche en cours'
+                      : 'Tout est à jour'}
+                  </p>
+                  <p className="text-[11px] text-md-on-surface-variant max-w-[230px]">
+                    {todoFilter === 'completed'
+                      ? 'Les tâches cochées apparaîtront ici.'
+                      : todoFilter === 'in_progress'
+                      ? 'Passez une tâche en cours ou lancez son minuteur.'
+                      : 'Cliquez sur + Nouvelle tâche en bas pour ajouter un élément.'}
+                  </p>
                 </div>
               ) : (
                 filteredTasks.map((task) => {
@@ -2727,6 +2734,9 @@ export const SidePanelApp: React.FC = () => {
                   const completedChildrenCount = children.filter(
                     (c) => getTaskStatus(c) === 'completed'
                   ).length;
+                  const childrenProgressPct = hasChildren
+                    ? Math.round((completedChildrenCount / children.length) * 100)
+                    : 0;
                   const isCollapsed = Boolean(task.collapsed);
                   const isDescExpanded = Boolean(expandedDescIds[task.id]);
                   const isEditingThisDesc =
@@ -2748,7 +2758,7 @@ export const SidePanelApp: React.FC = () => {
                         isBeingDragged ? 'opacity-40' : ''
                       }`}
                     >
-                      {/* Ligne de la tâche parente (minimaliste style Google Tasks) */}
+                      {/* Ligne de la tâche parente (sans carte, séparée par un trait fin) */}
                       <div
                         draggable={!isEditingThisDesc}
                         onDragStart={(e) => handleTaskDragStart(e, task.id, null)}
@@ -2762,24 +2772,28 @@ export const SidePanelApp: React.FC = () => {
                           e.preventDefault();
                           openTaskContextMenuAt(task.id, null, e.clientX, e.clientY);
                         }}
-                        className={`group flex items-start gap-2.5 px-2 py-2 rounded-xl transition-colors ${
+                        className={`group flex items-start gap-3 px-1.5 py-3 rounded-lg transition-colors ${
                           isDragTarget
-                            ? 'bg-md-primary-container/35 ring-1 ring-md-primary'
+                            ? 'bg-md-primary-container/30 ring-1 ring-md-primary'
                             : isContextOpen
-                            ? 'bg-md-surface-container/90'
-                            : 'hover:bg-md-surface-container/55'
+                            ? 'bg-md-surface-container/65'
+                            : 'hover:bg-md-surface-container/30'
                         }`}
                       >
-                        {/* Cercle de validation / état épuré */}
+                        {/* Cercle de statut / priorité */}
                         <button
                           type="button"
                           onClick={() => handleToggleTaskComplete(task, null)}
-                          className={`mt-0.5 w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-90 ${
+                          className={`mt-0.5 w-[19px] h-[19px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-90 ${
                             isCompleted
                               ? 'bg-md-primary text-md-on-primary border border-md-primary'
                               : isInProgress
-                              ? 'border-[1.5px] border-sky-500 text-sky-500 bg-sky-500/10'
-                              : 'border-[1.5px] border-md-on-surface-variant/55 hover:border-md-primary text-transparent hover:text-md-primary/40'
+                              ? 'border-[1.75px] border-sky-500 text-sky-500 bg-sky-500/15'
+                              : task.priority === 'high'
+                              ? 'border-[1.75px] border-rose-500 bg-rose-500/5 hover:bg-rose-500/15 text-transparent hover:text-rose-500/60'
+                              : task.priority === 'low'
+                              ? 'border-[1.5px] border-teal-500/60 hover:border-teal-500 text-transparent hover:text-teal-500/50'
+                              : 'border-[1.5px] border-md-on-surface-variant/55 hover:border-md-primary text-transparent hover:text-md-primary/45'
                           }`}
                           title={
                             isCompleted
@@ -2788,7 +2802,7 @@ export const SidePanelApp: React.FC = () => {
                           }
                         >
                           {isCompleted ? (
-                            <IconCheck size={11} strokeWidth={2.5} />
+                            <IconCheck size={11} strokeWidth={2.6} />
                           ) : isInProgress ? (
                             <span className="w-2 h-2 rounded-full bg-sky-500" />
                           ) : (
@@ -2796,19 +2810,82 @@ export const SidePanelApp: React.FC = () => {
                           )}
                         </button>
 
-                        {/* Contenu minimaliste de la tâche */}
+                        {/* Contenu principal de la tâche */}
                         <div className="min-w-0 flex-1">
-                          {task.text.trim() && (
-                            <TruncatedTitle
-                              text={task.text}
-                              onDoubleClick={() => openEditTaskModal(task, null)}
-                              className={`text-[13px] font-medium leading-snug cursor-default ${
-                                isCompleted
-                                  ? 'line-through text-md-on-surface-variant/65'
-                                  : 'text-md-on-surface'
-                              }`}
-                            />
-                          )}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              {task.text.trim() && (
+                                <TruncatedTitle
+                                  text={task.text}
+                                  onDoubleClick={() =>
+                                    openEditTaskModal(task, null)
+                                  }
+                                  className={`text-[13.5px] leading-[1.35] tracking-[-0.01em] cursor-default ${
+                                    isCompleted
+                                      ? 'font-normal line-through text-md-on-surface-variant/55'
+                                      : 'font-semibold text-md-on-surface'
+                                  }`}
+                                />
+                              )}
+                            </div>
+
+                            {/* Durée cliquable + actions rapides alignées à droite */}
+                            <div className="flex items-center gap-1 shrink-0 -mt-0.5">
+                              {task.durationMinutes && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleStartTimerForTask(task, null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-md-surface-container/80 hover:bg-md-primary-container hover:text-md-on-primary-container text-[10.5px] font-mono font-medium text-md-on-surface-variant tabular-nums transition-colors"
+                                  title="Lancer le minuteur pour cette tâche"
+                                >
+                                  <IconClock size={10} />
+                                  <span>{task.durationMinutes}m</span>
+                                </button>
+                              )}
+
+                              {!isCompleted && !task.durationMinutes && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleStartTimerForTask(task, null);
+                                  }}
+                                  className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-primary hover:bg-md-surface-high opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all"
+                                  title="Lancer un minuteur Focus (25 min)"
+                                  aria-label="Lancer un minuteur Focus"
+                                >
+                                  <IconTimer size={13} />
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const rect =
+                                    e.currentTarget.getBoundingClientRect();
+                                  openTaskContextMenuAt(
+                                    task.id,
+                                    null,
+                                    rect.right - 220,
+                                    rect.bottom + 4
+                                  );
+                                }}
+                                className={`w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-opacity ${
+                                  isContextOpen
+                                    ? 'opacity-100 bg-md-surface-high text-md-on-surface'
+                                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                                }`}
+                                title="Actions de la tâche"
+                                aria-label="Actions de la tâche"
+                              >
+                                <IconMoreVertical size={14} />
+                              </button>
+                            </div>
+                          </div>
 
                           {/* Description : clic = plier/déplier, double-clic = édition à la volée sans bordure */}
                           {isEditingThisDesc ? (
@@ -2840,10 +2917,10 @@ export const SidePanelApp: React.FC = () => {
                                   '--krono-max-lines': '10lh',
                                 } as React.CSSProperties
                               }
-                              className={`krono-autogrow-textarea bg-transparent border-none outline-none focus:outline-none p-0 m-0 leading-snug ${
+                              className={`krono-autogrow-textarea bg-transparent border-none outline-none focus:outline-none p-0 m-0 leading-[1.45] ${
                                 task.text.trim()
-                                  ? 'mt-0.5 text-[11px] text-md-on-surface-variant'
-                                  : 'text-[13px] text-md-on-surface'
+                                  ? 'mt-1 text-[11.5px] text-md-on-surface-variant'
+                                  : 'text-[13.5px] text-md-on-surface'
                               }`}
                             />
                           ) : (
@@ -2858,13 +2935,13 @@ export const SidePanelApp: React.FC = () => {
                                   handleStartInlineEditDescription(task, null);
                                 }}
                                 title="Cliquer pour plier/déplier • Double-cliquer pour modifier"
-                                className={`cursor-pointer break-words leading-snug transition-colors ${
+                                className={`cursor-pointer break-words transition-colors ${
                                   task.text.trim()
-                                    ? 'text-[11px] text-md-on-surface-variant/85 mt-0.5 hover:text-md-on-surface'
-                                    : `text-[13px] font-medium ${
+                                    ? 'text-[11.5px] leading-[1.45] text-md-on-surface-variant/85 mt-1 hover:text-md-on-surface'
+                                    : `text-[13.5px] leading-[1.35] tracking-[-0.01em] ${
                                         isCompleted
-                                          ? 'line-through text-md-on-surface-variant/65'
-                                          : 'text-md-on-surface'
+                                          ? 'font-normal line-through text-md-on-surface-variant/55'
+                                          : 'font-semibold text-md-on-surface'
                                       }`
                                 } ${
                                   isDescExpanded
@@ -2877,12 +2954,11 @@ export const SidePanelApp: React.FC = () => {
                             )
                           )}
 
-                          {/* Métadonnées discrètes uniquement si pertinentes */}
+                          {/* Métadonnées compactes (progression sous-tâches, statut, priorité) */}
                           {(isInProgress ||
-                            task.priority === 'high' ||
-                            task.durationMinutes ||
+                            (task.priority === 'high' && !isCompleted) ||
                             hasChildren) && (
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-[11px] text-md-on-surface-variant">
+                            <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10.5px]">
                               {hasChildren && (
                                 <button
                                   type="button"
@@ -2890,7 +2966,7 @@ export const SidePanelApp: React.FC = () => {
                                     e.stopPropagation();
                                     handleToggleCollapseSubtasks(task.id);
                                   }}
-                                  className="inline-flex items-center gap-0.5 text-md-on-surface-variant hover:text-md-on-surface font-medium transition-colors"
+                                  className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md bg-md-surface-container/75 hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface font-medium tabular-nums transition-colors"
                                   title={
                                     isCollapsed
                                       ? 'Afficher les sous-tâches'
@@ -2898,10 +2974,18 @@ export const SidePanelApp: React.FC = () => {
                                   }
                                 >
                                   {isCollapsed ? (
-                                    <IconChevronRight size={12} />
+                                    <IconChevronRight size={11} />
                                   ) : (
-                                    <IconChevronDown size={12} />
+                                    <IconChevronDown size={11} />
                                   )}
+                                  <span className="w-6 h-1 rounded-full bg-md-surface overflow-hidden">
+                                    <span
+                                      style={{
+                                        width: `${childrenProgressPct}%`,
+                                      }}
+                                      className="block h-full rounded-full bg-md-primary transition-all duration-200"
+                                    />
+                                  </span>
                                   <span>
                                     {completedChildrenCount}/{children.length}
                                   </span>
@@ -2909,95 +2993,31 @@ export const SidePanelApp: React.FC = () => {
                               )}
 
                               {isInProgress && (
-                                <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/12 text-sky-600 dark:text-sky-400 font-semibold text-[10px]">
                                   <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
                                   <span>En cours</span>
                                 </span>
                               )}
 
                               {task.priority === 'high' && !isCompleted && (
-                                <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-medium">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold text-[10px]">
+                                  <IconPriorityHigh size={10} />
                                   <span>Prioritaire</span>
                                 </span>
-                              )}
-
-                              {task.durationMinutes && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleStartTimerForTask(task, null);
-                                  }}
-                                  className="inline-flex items-center gap-1 hover:text-md-primary transition-colors"
-                                  title="Lancer le minuteur pour cette tâche"
-                                >
-                                  <IconClock size={11} />
-                                  <span>{task.durationMinutes} min</span>
-                                </button>
                               )}
                             </div>
                           )}
                         </div>
-
-                        {/* Contrôles discrets à droite : plier/déplier (si sous-tâches) + menu contextuel */}
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          {hasChildren && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleCollapseSubtasks(task.id);
-                              }}
-                              className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors"
-                              title={
-                                isCollapsed
-                                  ? 'Déplier les sous-tâches'
-                                  : 'Réduire les sous-tâches'
-                              }
-                            >
-                              {isCollapsed ? (
-                                <IconChevronRight size={13} />
-                              ) : (
-                                <IconChevronDown size={13} />
-                              )}
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const rect =
-                                e.currentTarget.getBoundingClientRect();
-                              openTaskContextMenuAt(
-                                task.id,
-                                null,
-                                rect.right - 220,
-                                rect.bottom + 4
-                              );
-                            }}
-                            className={`w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-opacity ${
-                              isContextOpen
-                                ? 'opacity-100 bg-md-surface-high text-md-on-surface'
-                                : 'opacity-45 group-hover:opacity-100 focus:opacity-100'
-                            }`}
-                            title="Actions de la tâche"
-                            aria-label="Actions de la tâche"
-                          >
-                            <IconMoreVertical size={14} />
-                          </button>
-                        </div>
                       </div>
 
-                      {/* Sous-tâches réellement imbriquées et pliables/dépliables */}
+                      {/* Sous-tâches réellement imbriquées avec guide vertical fin */}
                       {hasChildren && (
                         <div
                           className="krono-collapsible"
                           data-collapsed={isCollapsed ? 'true' : 'false'}
                         >
                           <div className="krono-collapsible-inner">
-                            <div className="ml-6 pl-2.5 border-l border-md-outline-subtle space-y-0.5 pb-1">
+                            <div className="ml-[28px] pl-3 border-l-[1.5px] border-md-outline/80 mt-0.5 mb-1.5 divide-y divide-md-outline-subtle">
                               {children.map((sub) => {
                                 const subStatus = getTaskStatus(sub);
                                 const subCompleted = subStatus === 'completed';
@@ -3045,12 +3065,12 @@ export const SidePanelApp: React.FC = () => {
                                         e.clientY
                                       );
                                     }}
-                                    className={`group/sub flex items-start gap-2 px-2 py-1.5 rounded-lg transition-colors ${
+                                    className={`group/sub flex items-start gap-2.5 px-1.5 py-1.5 rounded-lg transition-colors ${
                                       subDragTarget
-                                        ? 'bg-md-primary-container/35 ring-1 ring-md-primary'
+                                        ? 'bg-md-primary-container/30 ring-1 ring-md-primary'
                                         : subContextOpen
-                                        ? 'bg-md-surface-container/90'
-                                        : 'hover:bg-md-surface-container/50'
+                                        ? 'bg-md-surface-container/65'
+                                        : 'hover:bg-md-surface-container/30'
                                     } ${subBeingDragged ? 'opacity-40' : ''}`}
                                   >
                                     <button
@@ -3062,7 +3082,9 @@ export const SidePanelApp: React.FC = () => {
                                         subCompleted
                                           ? 'bg-md-primary text-md-on-primary border border-md-primary'
                                           : subInProgress
-                                          ? 'border-[1.5px] border-sky-500 text-sky-500 bg-sky-500/10'
+                                          ? 'border-[1.5px] border-sky-500 text-sky-500 bg-sky-500/15'
+                                          : sub.priority === 'high'
+                                          ? 'border-[1.5px] border-rose-500 bg-rose-500/5 hover:bg-rose-500/15 text-transparent hover:text-rose-500/60'
                                           : 'border-[1.5px] border-md-on-surface-variant/50 hover:border-md-primary text-transparent hover:text-md-primary/40'
                                       }`}
                                       title={
@@ -3072,7 +3094,7 @@ export const SidePanelApp: React.FC = () => {
                                       }
                                     >
                                       {subCompleted ? (
-                                        <IconCheck size={9} strokeWidth={2.5} />
+                                        <IconCheck size={9} strokeWidth={2.6} />
                                       ) : subInProgress ? (
                                         <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
                                       ) : (
@@ -3081,19 +3103,66 @@ export const SidePanelApp: React.FC = () => {
                                     </button>
 
                                     <div className="min-w-0 flex-1">
-                                      {sub.text.trim() && (
-                                        <TruncatedTitle
-                                          text={sub.text}
-                                          onDoubleClick={() =>
-                                            openEditTaskModal(sub, task.id)
-                                          }
-                                          className={`text-xs leading-snug cursor-default ${
-                                            subCompleted
-                                              ? 'line-through text-md-on-surface-variant/60'
-                                              : 'text-md-on-surface/95'
-                                          }`}
-                                        />
-                                      )}
+                                      <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0 flex-1">
+                                          {sub.text.trim() && (
+                                            <TruncatedTitle
+                                              text={sub.text}
+                                              onDoubleClick={() =>
+                                                openEditTaskModal(sub, task.id)
+                                              }
+                                              className={`text-xs leading-snug cursor-default ${
+                                                subCompleted
+                                                  ? 'font-normal line-through text-md-on-surface-variant/55'
+                                                  : 'font-medium text-md-on-surface/95'
+                                              }`}
+                                            />
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          {sub.durationMinutes && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleStartTimerForTask(
+                                                  sub,
+                                                  task.id
+                                                );
+                                              }}
+                                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-md-surface-container/80 hover:bg-md-primary-container hover:text-md-on-primary-container text-[10px] font-mono text-md-on-surface-variant tabular-nums transition-colors"
+                                            >
+                                              <IconClock size={9} />
+                                              <span>{sub.durationMinutes}m</span>
+                                            </button>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              const rect =
+                                                e.currentTarget.getBoundingClientRect();
+                                              openTaskContextMenuAt(
+                                                sub.id,
+                                                task.id,
+                                                rect.right - 220,
+                                                rect.bottom + 4
+                                              );
+                                            }}
+                                            className={`w-5 h-5 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high shrink-0 transition-opacity ${
+                                              subContextOpen
+                                                ? 'opacity-100 bg-md-surface-high text-md-on-surface'
+                                                : 'opacity-0 group-hover/sub:opacity-100 focus-visible:opacity-100'
+                                            }`}
+                                            title="Actions de la sous-tâche"
+                                            aria-label="Actions de la sous-tâche"
+                                          >
+                                            <IconMoreVertical size={13} />
+                                          </button>
+                                        </div>
+                                      </div>
 
                                       {isEditingSubDesc ? (
                                         <textarea
@@ -3131,7 +3200,7 @@ export const SidePanelApp: React.FC = () => {
                                               '--krono-max-lines': '8lh',
                                             } as React.CSSProperties
                                           }
-                                          className="krono-autogrow-textarea bg-transparent border-none outline-none focus:outline-none p-0 m-0 mt-0.5 text-[10.5px] text-md-on-surface-variant leading-snug"
+                                          className="krono-autogrow-textarea bg-transparent border-none outline-none focus:outline-none p-0 m-0 mt-0.5 text-[11px] text-md-on-surface-variant leading-relaxed"
                                         />
                                       ) : (
                                         sub.description && (
@@ -3148,12 +3217,12 @@ export const SidePanelApp: React.FC = () => {
                                               );
                                             }}
                                             title="Cliquer pour plier/déplier • Double-cliquer pour modifier"
-                                            className={`cursor-pointer break-words leading-snug transition-colors ${
+                                            className={`cursor-pointer break-words leading-relaxed transition-colors ${
                                               sub.text.trim()
-                                                ? 'text-[10.5px] text-md-on-surface-variant/80 mt-0.5 hover:text-md-on-surface'
+                                                ? 'text-[11px] text-md-on-surface-variant/80 mt-0.5 hover:text-md-on-surface'
                                                 : `text-xs ${
                                                     subCompleted
-                                                      ? 'line-through text-md-on-surface-variant/60'
+                                                      ? 'line-through text-md-on-surface-variant/55'
                                                       : 'text-md-on-surface/95'
                                                   }`
                                             } ${
@@ -3167,60 +3236,15 @@ export const SidePanelApp: React.FC = () => {
                                         )
                                       )}
 
-                                      {(subInProgress ||
-                                        sub.durationMinutes) && (
-                                        <div className="flex items-center gap-2 mt-0.5 text-[10px] text-md-on-surface-variant">
-                                          {subInProgress && (
-                                            <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium">
-                                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-                                              <span>En cours</span>
-                                            </span>
-                                          )}
-                                          {sub.durationMinutes && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                handleStartTimerForTask(
-                                                  sub,
-                                                  task.id
-                                                );
-                                              }}
-                                              className="inline-flex items-center gap-0.5 hover:text-md-primary"
-                                            >
-                                              <IconClock size={10} />
-                                              <span>
-                                                {sub.durationMinutes} min
-                                              </span>
-                                            </button>
-                                          )}
+                                      {subInProgress && (
+                                        <div className="mt-1">
+                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-sky-500/12 text-sky-600 dark:text-sky-400 text-[9.5px] font-semibold">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                                            <span>En cours</span>
+                                          </span>
                                         </div>
                                       )}
                                     </div>
-
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const rect =
-                                          e.currentTarget.getBoundingClientRect();
-                                        openTaskContextMenuAt(
-                                          sub.id,
-                                          task.id,
-                                          rect.right - 220,
-                                          rect.bottom + 4
-                                        );
-                                      }}
-                                      className={`w-5 h-5 rounded-full flex items-center justify-center text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high shrink-0 transition-opacity ${
-                                        subContextOpen
-                                          ? 'opacity-100 bg-md-surface-high text-md-on-surface'
-                                          : 'opacity-0 group-hover/sub:opacity-100 focus:opacity-100'
-                                      }`}
-                                      title="Actions de la sous-tâche"
-                                      aria-label="Actions de la sous-tâche"
-                                    >
-                                      <IconMoreVertical size={13} />
-                                    </button>
                                   </div>
                                 );
                               })}
@@ -3229,26 +3253,26 @@ export const SidePanelApp: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Petit bouton [+] discret au survol en bas de la tâche pour ajout rapide à la volée */}
+                      {/* Petit bouton [+] discret au survol sur le séparateur */}
                       {!isQuickAddBelow && todoFilter !== 'completed' && (
                         <div className="pointer-events-none absolute left-0 right-0 -bottom-2.5 z-10 flex items-center justify-center opacity-0 group-hover/task:opacity-100 focus-within:opacity-100 transition-opacity">
                           <button
                             type="button"
                             onClick={() => handleOpenQuickAddAfterTask(task.id)}
-                            className="pointer-events-auto h-5 px-2 rounded-full bg-md-surface border border-md-outline hover:border-md-primary hover:bg-md-primary-container text-md-on-surface-variant hover:text-md-on-primary-container shadow-sm flex items-center justify-center gap-0.5 text-[10px] font-bold transition-colors"
+                            className="pointer-events-auto h-4 px-1.5 rounded-full bg-md-surface border border-md-outline hover:border-md-primary hover:bg-md-primary-container text-md-on-surface-variant hover:text-md-on-primary-container flex items-center justify-center text-[10px] font-bold transition-colors"
                             title="Ajouter une tâche rapide ici"
                             aria-label="Ajouter une tâche rapide sous cet élément"
                           >
-                            <IconPlus size={10} />
+                            <IconPlus size={9} />
                           </button>
                         </div>
                       )}
 
-                      {/* Formulaire d'ajout rapide à la volée (titre + description extensible) */}
+                      {/* Formulaire d'ajout rapide à la volée plat avec accent latéral */}
                       {isQuickAddBelow && quickAddTask && (
                         <form
                           onSubmit={handleSaveQuickAddTask}
-                          className="krono-menu-enter mx-1 my-1.5 px-3 py-2.5 rounded-2xl bg-md-surface-container/80 border border-md-outline space-y-1.5"
+                          className="krono-menu-enter border-l-2 border-md-primary bg-md-surface-container/40 pl-3 pr-2.5 py-2 my-1.5 rounded-r-xl space-y-1.5"
                         >
                           <input
                             type="text"
@@ -3795,65 +3819,27 @@ export const SidePanelApp: React.FC = () => {
               onResetIgnoredWords={handleResetIgnoredSpellWords}
             />
 
-            {/* Ligne 2 : Barre d'actions inférieure */}
-            <div className="px-3 py-2 flex items-center justify-between gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleCreateNote}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-md-primary text-md-on-primary text-xs font-bold hover:opacity-90 transition-opacity shrink-0"
-                  title="Créer une nouvelle note"
-                >
-                  <IconPlus size={13} />
-                  <span>Note</span>
-                </button>
+            {/* Ligne 2 : Barre d'actions inférieure épurée */}
+            <div className="px-3.5 py-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCreateNote}
+                className="flex-1 py-2 px-4 rounded-full bg-md-primary text-md-on-primary text-xs font-bold hover:opacity-90 transition-opacity flex items-center justify-center gap-1.5"
+                title="Créer une nouvelle note"
+              >
+                <IconPlus size={14} />
+                <span>Nouvelle note</span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => setIsNotesModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-md-surface hover:bg-md-surface-high border border-md-outline text-xs font-semibold text-md-on-surface shrink-0"
-                  title="Parcourir et rechercher parmi toutes les notes"
-                >
-                  <IconFolder size={13} />
-                  <span>Notes ({notes.length})</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateCurrentNote({ pinned: !currentNote.pinned })
-                  }
-                  className={`p-1.5 rounded-full transition-colors ${
-                    currentNote.pinned
-                      ? 'bg-md-primary-container text-md-on-primary-container'
-                      : 'bg-md-surface text-md-on-surface-variant hover:text-md-on-surface border border-md-outline'
-                  }`}
-                  title="Épingler cette note"
-                >
-                  <IconPin size={13} />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSendNoteToTodo(currentNote)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-md-surface hover:bg-md-surface-high border border-md-outline text-[11px] font-semibold text-md-on-surface"
-                  title="Transformer cette note en tâche Todo"
-                >
-                  <IconPlus size={11} />
-                  <span>Todo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSendNoteToKanban(currentNote)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-md-primary-container text-md-on-primary-container text-[11px] font-semibold hover:opacity-90"
-                  title="Envoyer cette note vers le Kanban"
-                >
-                  <IconArrowRight size={11} />
-                  <span>Kanban</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setIsNotesModalOpen(true)}
+                className="py-2 px-3.5 rounded-full bg-md-surface hover:bg-md-surface-high border border-md-outline text-xs font-semibold text-md-on-surface flex items-center gap-1.5 shrink-0"
+                title="Parcourir et rechercher parmi toutes les notes"
+              >
+                <IconFolder size={13} />
+                <span>Notes ({notes.length})</span>
+              </button>
             </div>
           </footer>
         </>
@@ -4157,9 +4143,11 @@ export const SidePanelApp: React.FC = () => {
                 Durée prévue
               </label>
               <div className="flex items-center gap-2">
-                <select
+                <Dropdown
                   id="task-modal-duration-select"
                   name="duration"
+                  variant="field"
+                  className="flex-1"
                   value={
                     taskDurationIsCustom
                       ? 'custom'
@@ -4167,8 +4155,11 @@ export const SidePanelApp: React.FC = () => {
                       ? taskDurationMinutes
                       : 'custom'
                   }
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  options={[
+                    ...TASK_DURATION_DROPDOWN_OPTIONS,
+                    { value: 'custom', label: 'Durée personnalisée...' },
+                  ]}
+                  onChange={(val) => {
                     if (val === 'custom') {
                       setTaskDurationIsCustom(true);
                       if (!taskDurationMinutes) {
@@ -4179,15 +4170,8 @@ export const SidePanelApp: React.FC = () => {
                       setTaskDurationMinutes(val);
                     }
                   }}
-                  className="krono-select flex-1"
-                >
-                  {TASK_DURATION_DROPDOWN_OPTIONS.map((opt) => (
-                    <option key={opt.value || 'none'} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  <option value="custom">Durée personnalisée...</option>
-                </select>
+                  ariaLabel="Durée prévue"
+                />
 
                 {(taskDurationIsCustom ||
                   (Boolean(taskDurationMinutes) &&
@@ -4219,21 +4203,25 @@ export const SidePanelApp: React.FC = () => {
                 >
                   Statut
                 </label>
-                <select
+                <Dropdown<TodoStatus>
                   id="task-modal-status-select"
                   name="status"
+                  variant="field"
                   value={taskStatus}
-                  onChange={(e) => setTaskStatus(e.target.value as TodoStatus)}
-                  className="krono-select"
-                >
-                  {(
+                  options={(
                     ['not_started', 'in_progress', 'completed'] as TodoStatus[]
-                  ).map((st) => (
-                    <option key={st} value={st}>
-                      {STATUS_META[st].label}
-                    </option>
-                  ))}
-                </select>
+                  ).map((st) => ({
+                    value: st,
+                    label: STATUS_META[st].label,
+                    icon: (
+                      <span
+                        className={`w-2 h-2 rounded-full ${STATUS_META[st].dot}`}
+                      />
+                    ),
+                  }))}
+                  onChange={setTaskStatus}
+                  ariaLabel="Statut"
+                />
               </div>
 
               <div className="space-y-1">
@@ -4243,19 +4231,25 @@ export const SidePanelApp: React.FC = () => {
                 >
                   Priorité
                 </label>
-                <select
+                <Dropdown<Priority>
                   id="task-modal-priority-select"
                   name="priority"
+                  variant="field"
                   value={taskPriority}
-                  onChange={(e) => setTaskPriority(e.target.value as Priority)}
-                  className="krono-select"
-                >
-                  {(['low', 'medium', 'high'] as Priority[]).map((prio) => (
-                    <option key={prio} value={prio}>
-                      {PRIORITY_STYLES[prio].label}
-                    </option>
-                  ))}
-                </select>
+                  options={(['low', 'medium', 'high'] as Priority[]).map(
+                    (prio) => ({
+                      value: prio,
+                      label: PRIORITY_STYLES[prio].label,
+                      icon: (
+                        <span
+                          className={`w-2 h-2 rounded-full ${PRIORITY_STYLES[prio].dot}`}
+                        />
+                      ),
+                    })
+                  )}
+                  onChange={setTaskPriority}
+                  ariaLabel="Priorité"
+                />
               </div>
             </div>
 
@@ -4329,48 +4323,70 @@ export const SidePanelApp: React.FC = () => {
             </div>
           </form>
 
-          <div className="space-y-1.5 max-h-48 overflow-y-auto pt-2 border-t border-md-outline">
-            <p className="text-[11px] font-semibold text-md-on-surface-variant">
+          <div className="max-h-52 overflow-y-auto pt-2 border-t border-md-outline">
+            <p className="text-[11px] font-semibold text-md-on-surface-variant mb-1.5">
               Vos listes existantes
             </p>
-            {todoLists.map((list) => {
-              const isSelected = list.id === currentTodoList.id;
-              return (
-                <div
-                  key={list.id}
-                  onClick={() => {
-                    setActiveTodoListId(list.id);
-                    setIsTodoListModalOpen(false);
-                  }}
-                  className={`flex items-center justify-between px-3 py-2 rounded-2xl cursor-pointer transition-colors ${
-                    isSelected
-                      ? 'bg-md-primary-container text-md-on-primary-container font-bold'
-                      : 'bg-md-surface hover:bg-md-surface-high text-md-on-surface'
-                  }`}
-                >
-                  <span className="text-xs truncate flex items-center gap-2">
-                    <IconFolder size={13} />
-                    <span>
-                      {list.title} ({list.tasks.length} tâche
-                      {list.tasks.length > 1 ? 's' : ''})
-                    </span>
-                  </span>
-                  {todoLists.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteListById(list.id);
-                      }}
-                      className="opacity-70 hover:opacity-100 hover:text-rose-500 p-1"
-                      title="Supprimer cette liste"
+            <div className="divide-y divide-md-outline-subtle">
+              {todoLists.map((list) => {
+                const isSelected = list.id === currentTodoList.id;
+                return (
+                  <div
+                    key={list.id}
+                    onClick={() => {
+                      setActiveTodoListId(list.id);
+                      setIsTodoListModalOpen(false);
+                    }}
+                    className={`group flex items-center gap-2.5 px-2 py-2.5 rounded-xl cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-md-primary-container/35'
+                        : 'hover:bg-md-surface-high/60'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1 self-stretch rounded-full shrink-0 transition-opacity ${
+                        isSelected ? 'bg-md-primary opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                    <IconFolder
+                      size={13}
+                      className={
+                        isSelected
+                          ? 'text-md-primary shrink-0'
+                          : 'text-md-on-surface-variant shrink-0'
+                      }
+                    />
+                    <span
+                      className={`text-xs truncate flex-1 ${
+                        isSelected
+                          ? 'font-bold text-md-on-surface'
+                          : 'font-medium text-md-on-surface'
+                      }`}
                     >
-                      <IconTrash size={13} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                      {list.title}
+                    </span>
+                    <span className="text-[10.5px] text-md-on-surface-variant tabular-nums shrink-0">
+                      {list.tasks.length} tâche{list.tasks.length > 1 ? 's' : ''}
+                    </span>
+                    {todoLists.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteListById(list.id);
+                        }}
+                        className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-500 hover:bg-rose-500/10 transition-all shrink-0"
+                        title="Supprimer cette liste"
+                        aria-label="Supprimer cette liste"
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       </Modal>
@@ -4418,7 +4434,7 @@ export const SidePanelApp: React.FC = () => {
             />
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+          <div className="min-h-0 max-h-72 overflow-y-auto overscroll-contain divide-y divide-md-outline/75 pr-1">
             {sortedFilteredNotes.length === 0 ? (
               <p className="text-xs text-center py-8 text-md-on-surface-variant">
                 Aucune note ne correspond à votre recherche.
@@ -4435,53 +4451,89 @@ export const SidePanelApp: React.FC = () => {
                       setActiveNoteId(note.id);
                       setIsNotesModalOpen(false);
                     }}
-                    className={`p-3 rounded-2xl border cursor-pointer transition-colors ${
+                    className={`group flex items-center gap-2.5 px-2 py-2.5 rounded-xl cursor-pointer transition-colors ${
                       isSelected
-                        ? 'bg-md-primary-container text-md-on-primary-container border-md-primary'
-                        : 'bg-md-surface hover:bg-md-surface-high text-md-on-surface border-md-outline'
+                        ? 'bg-md-primary-container/35'
+                        : 'hover:bg-md-surface-high/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {note.pinned && (
-                          <IconPin size={12} className="shrink-0" />
-                        )}
-                        <h3 className="text-xs font-bold truncate">
-                          {note.title.trim() || 'Note sans titre'}
-                        </h3>
-                      </div>
+                    <span
+                      aria-hidden="true"
+                      className={`w-1 self-stretch rounded-full shrink-0 transition-opacity ${
+                        isSelected ? 'bg-md-primary opacity-100' : 'opacity-0'
+                      }`}
+                    />
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] opacity-70">
-                          {new Date(note.updatedAt).toLocaleDateString(
-                            'fr-FR',
-                            {
-                              day: '2-digit',
-                              month: 'short',
-                            }
-                          )}
-                        </span>
-                        {notes.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteNote(note.id);
-                            }}
-                            className="opacity-65 hover:opacity-100 hover:text-rose-500 p-1"
-                            title="Supprimer cette note"
-                          >
-                            <IconTrash size={12} />
-                          </button>
-                        )}
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      <h3
+                        className={`text-xs truncate leading-snug ${
+                          isSelected
+                            ? 'font-bold text-md-on-surface'
+                            : 'font-semibold text-md-on-surface'
+                        }`}
+                      >
+                        {note.title.trim() || 'Note sans titre'}
+                      </h3>
+                      <p
+                        className={`text-[11px] truncate mt-0.5 leading-snug ${
+                          preview
+                            ? 'text-md-on-surface-variant/80'
+                            : 'text-md-on-surface-variant/50 italic'
+                        }`}
+                      >
+                        {preview || 'Note vide'}
+                      </p>
                     </div>
 
-                    {preview && (
-                      <p className="text-[11px] opacity-75 line-clamp-2 mt-1 break-words">
-                        {preview}
-                      </p>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[10px] text-md-on-surface-variant tabular-nums mr-0.5">
+                        {new Date(note.updatedAt).toLocaleDateString('fr-FR', {
+                          day: '2-digit',
+                          month: 'short',
+                        })}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleTogglePinNote(note.id);
+                        }}
+                        aria-pressed={note.pinned}
+                        aria-label={
+                          note.pinned
+                            ? 'Désépingler la note'
+                            : 'Épingler la note'
+                        }
+                        title={
+                          note.pinned
+                            ? 'Désépingler la note'
+                            : 'Épingler la note'
+                        }
+                        className={`w-6 h-6 rounded-full flex items-center justify-center transition-all ${
+                          note.pinned
+                            ? 'text-md-primary bg-md-primary-container/60 hover:bg-md-primary-container opacity-100'
+                            : 'text-md-on-surface-variant opacity-35 group-hover:opacity-100 focus-visible:opacity-100 hover:text-md-primary hover:bg-md-surface-high'
+                        }`}
+                      >
+                        <IconPin size={12} />
+                      </button>
+
+                      {notes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteNote(note.id);
+                          }}
+                          aria-label="Supprimer cette note"
+                          title="Supprimer cette note"
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-md-on-surface-variant opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-500 hover:bg-rose-500/10 transition-all"
+                        >
+                          <IconTrash size={12} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })
@@ -4525,14 +4577,14 @@ export const SidePanelApp: React.FC = () => {
             <div className="flex items-center gap-2">
               <img
                 src="/icons/icon48.png"
-                alt="KronoTab"
+                alt="Kronote"
                 className="w-6 h-6 rounded-lg"
               />
               <h2
                 id="about-modal-title"
                 className="text-sm font-bold text-md-on-surface"
               >
-                KronoTab v1.3
+                Kronote v1.3
               </h2>
             </div>
             <button
@@ -4575,7 +4627,7 @@ export const SidePanelApp: React.FC = () => {
               <div className="space-y-3">
                 <p className="text-md-on-surface-variant">
                   Créez un raccourci sur votre Bureau Windows pour lancer{' '}
-                  <b>KronoTab</b> directement dans une fenêtre dédiée aux
+                  <b>Kronote</b> directement dans une fenêtre dédiée aux
                   dimensions idéales (<b>435 × 820 px</b>) :
                 </p>
 
@@ -4617,7 +4669,7 @@ export const SidePanelApp: React.FC = () => {
                     </button>
                   </li>
                   <li>
-                    Nommez le raccourci <b>KronoTab</b> et épinglez-le à votre
+                    Nommez le raccourci <b>Kronote</b> et épinglez-le à votre
                     barre des tâches Windows.
                   </li>
                 </ol>
@@ -4625,7 +4677,7 @@ export const SidePanelApp: React.FC = () => {
             ) : (
               <div className="space-y-2.5 text-md-on-surface-variant">
                 <p>
-                  <b className="text-md-on-surface">KronoTab</b> est votre
+                  <b className="text-md-on-surface">Kronote</b> est votre
                   espace tout-en-un de productivité conçu pour Google Chrome :
                 </p>
                 <ul className="list-disc pl-4 space-y-1">

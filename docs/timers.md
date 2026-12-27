@@ -1,4 +1,4 @@
-# KronoTab — Guide d'utilisation des Timers
+# Kronote — Guide d'utilisation des Timers
 
 > Navigation : [Application (Global)](./app.md) · **Timers** · [Todos](./todos.md) · [Notes](./notes.md)
 

@@ -10,6 +10,7 @@
 :root,
 :root[data-theme="light"],
 :root[data-theme="light"][data-accent="amber"] {
+  color-scheme: light;
   --md-surface: #fffbf5;
   --md-surface-container: #f7ede0;
   --md-surface-high: #efe1ce;
@@ -27,6 +28,7 @@
 
 :root[data-theme="dark"],
 :root[data-theme="dark"][data-accent="amber"] {
+  color-scheme: dark;
   --md-surface: #161412;
   --md-surface-container: #211e1a;
   --md-surface-high: #2c2722;
@@ -471,79 +473,103 @@ body {
   resize: none;
 }
 
-/* Listes déroulantes stylées Material Design 3 (progressive enhancement base-select) */
-.krono-select {
-  background-color: var(--md-surface);
-  color: var(--md-on-surface);
+/* Panneaux déroulants partagés (Popover API + CSS Anchor Positioning) */
+.krono-dropdown-panel {
+  padding: 0.25rem;
   border: 1px solid var(--md-outline);
-  border-radius: 0.875rem;
-  padding: 0.45rem 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.3;
-  cursor: pointer;
-  width: 100%;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  background-color: var(--md-surface-container);
+  color: var(--md-on-surface);
+  border-radius: 1rem;
+  box-shadow: 0 12px 28px -4px rgb(0 0 0 / 0.24), 0 4px 10px -2px rgb(0 0 0 / 0.12);
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-block-size: min(16rem, calc(100dvh - 1.5rem));
+  max-inline-size: calc(100vw - 1rem);
+  z-index: 70;
 }
 
-.krono-select:focus {
-  outline: none;
-  border-color: var(--md-primary);
+@supports (position-area: block-end) {
+  .krono-dropdown-panel {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 0.3rem;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .krono-dropdown-panel[data-align="end"] {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .krono-dropdown-panel[data-placement="top"] {
+    margin-block-start: 0;
+    margin-block-end: 0.3rem;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .krono-dropdown-panel[data-placement="top"][data-align="end"] {
+    position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .krono-dropdown-panel[data-match-width="true"] {
+    min-inline-size: anchor-size(width);
+  }
 }
 
-@supports (appearance: base-select) {
-  .krono-select,
-  .krono-select::picker(select) {
-    appearance: base-select;
+@supports not (position-area: block-end) {
+  .krono-dropdown-panel {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+@supports not selector(:popover-open) {
+  .krono-dropdown-panel:not([data-open="true"]) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .krono-dropdown-panel {
+    opacity: 0;
+    transition: opacity 0.14s cubic-bezier(0.2, 0, 0, 1),
+      translate 0.14s cubic-bezier(0.2, 0, 0, 1),
+      display 0.14s,
+      overlay 0.14s;
+    transition-behavior: allow-discrete;
   }
 
-  .krono-select {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
+  @supports selector(:popover-open) {
+    .krono-dropdown-panel {
+      translate: 0 -0.25rem;
+    }
+
+    .krono-dropdown-panel[data-placement="top"] {
+      translate: 0 0.25rem;
+    }
   }
 
-  .krono-select::picker-icon {
-    color: var(--md-on-surface-variant);
-    transition: transform 0.15s ease;
+  .krono-dropdown-panel:popover-open,
+  .krono-dropdown-panel[data-open="true"] {
+    opacity: 1;
+    translate: 0 0;
+    transition-duration: 0.11s;
+  }
+}
+
+@starting-style {
+  .krono-dropdown-panel:popover-open {
+    opacity: 0;
+    translate: 0 -0.25rem;
   }
 
-  .krono-select:open::picker-icon {
-    transform: rotate(180deg);
-  }
-
-  .krono-select::picker(select) {
-    background-color: var(--md-surface-container);
-    color: var(--md-on-surface);
-    border: 1px solid var(--md-outline);
-    border-radius: 0.875rem;
-    padding: 0.25rem;
-    box-shadow: 0 12px 28px rgb(0 0 0 / 0.22);
-    margin-block-start: 0.25rem;
-  }
-
-  .krono-select option {
-    padding: 0.4rem 0.65rem;
-    border-radius: 0.6rem;
-    font-size: 0.75rem;
-    color: var(--md-on-surface);
-    cursor: pointer;
-  }
-
-  .krono-select option:hover,
-  .krono-select option:focus {
-    background-color: var(--md-surface-high);
-  }
-
-  .krono-select option:checked {
-    background-color: var(--md-primary-container);
-    color: var(--md-on-primary-container);
-    font-weight: 600;
-  }
-
-  .krono-select option::checkmark {
-    color: var(--md-primary);
+  .krono-dropdown-panel[data-placement="top"]:popover-open {
+    opacity: 0;
+    translate: 0 0.25rem;
   }
 }
 

@@ -1,15 +1,15 @@
-# KronoTab — Guide général de l'application
+# Kronote — Guide général de l'application
 
 > Navigation : **Application (Global)** · [Timers](./timers.md) · [Todos](./todos.md) · [Notes](./notes.md)
 
-**KronoTab** est un espace de productivité tout-en-un intégré à Google Chrome, combinant **Focus Timers**, **Multi-Todos**, **Notepad enrichi** et **Tableaux Kanban**, avec synchronisation temps réel entre toutes vos fenêtres.
+**Kronote** est un espace de productivité tout-en-un intégré à Google Chrome, combinant **Focus Timers**, **Multi-Todos**, **Notepad enrichi** et **Tableaux Kanban**, avec synchronisation temps réel entre toutes vos fenêtres.
 
 ---
 
 ## 1. Modes d'ouverture
 
 ### Panneau latéral Chrome (Side Panel)
-- Cliquez sur l'icône **KronoTab** dans la barre d'outils de Chrome pour ouvrir l'application dans le panneau latéral.
+- Cliquez sur l'icône **Kronote** dans la barre d'outils de Chrome pour ouvrir l'application dans le panneau latéral.
 - Le panneau reste ouvert à côté de vos pages web lorsque vous changez d'onglet.
 
 ### Fenêtre indépendante (détachée)
@@ -17,7 +17,7 @@
 - Lorsque l'application est déjà ouverte en fenêtre indépendante (ou dans un onglet), cette action est automatiquement masquée afin de garder le menu épuré.
 
 ### Raccourci Bureau Windows (Mode Application)
-Pour lancer KronoTab directement depuis votre Bureau ou votre barre des tâches Windows :
+Pour lancer Kronote directement depuis votre Bureau ou votre barre des tâches Windows :
 1. Ouvrez le menu **`⋮` → À propos & Tutoriel Raccourci**.
 2. Copiez la commande pré-remplie avec l'identifiant de votre extension :
    ```text
@@ -29,7 +29,7 @@ Pour lancer KronoTab directement depuis votre Bureau ou votre barre des tâches 
 
 ## 2. Conservation des dimensions des fenêtres
 
-Chaque fenêtre flottante de KronoTab mémorise automatiquement ses dimensions dès que vous la redimensionnez :
+Chaque fenêtre flottante de Kronote mémorise automatiquement ses dimensions dès que vous la redimensionnez :
 - **Fenêtre principale indépendante** (`435 × 820 px` par défaut)
 - **Fenêtre Kanban** (`1150 × 760 px` par défaut)
 - **Fenêtre flottante du Minuteur circulaire** (`330 × 420 px` par défaut)
@@ -91,15 +91,16 @@ Cliquez sur le bouton **`Kanban ↗`** dans l'en-tête pour ouvrir la fenêtre M
 
 ## 6. Compte et profil utilisateur (Fenêtre flottante dédiée)
 
-Un bouton dédié dans la barre d'application (*AppBar*, icône utilisateur ou photo de profil une fois connecté) ouvre une **fenêtre flottante dédiée** (`account.html`) au compte et au profil, synchronisée en temps réel avec toutes les fenêtres KronoTab :
+Un bouton dédié dans la barre d'application (*AppBar*, icône utilisateur ou photo de profil une fois connecté) ouvre une **fenêtre flottante dédiée** (`account.html`) au compte et au profil, synchronisée en temps réel avec toutes les fenêtres Kronote :
 
 - **Connexion** : par **e-mail + mot de passe** ou par **code OTP à 6 chiffres** reçu par e-mail.
 - **Inscription** : création d'un compte avec possibilité d'ajouter directement un **nom d'affichage** et une **photo de profil** (téléversée dans Zenbase Storage et optimisée automatiquement avant l'envoi).
 - **Profil & Sécurité** : une fois connecté, gérez votre **photo de profil** (ajouter, changer ou retirer), votre **nom d'affichage**, votre **mot de passe** et votre session (**Se déconnecter**) dans une interface Material 3 compacte sans bordure.
-- **Synchronisation bidirectionnelle automatique (onglet *Synchro*)** : dès que vous êtes connecté, un moteur en arrière-plan synchronise automatiquement votre compte entre le stockage local et **Zenbase** (push automatique après modification, récupération à l'ouverture et toutes les minutes, plus un bouton **« Synchroniser maintenant »**) :
-  - **Données synchronisées** : **Notes** (contenu et paramètres par note), **Todos** (listes, tâches et sous-tâches), **Tableaux Kanban & modèles**, **Timers enregistrés** *(hors minuteurs éphémères)* et **Préférences UI** (thème, couleur d'accent, barre d'onglets).
+- **Synchronisation temps réel granulaire (onglet *Synchro*)** : dès que vous êtes connecté, le Service Worker synchronise automatiquement chaque élément individuellement entre le stockage local (`chrome.storage.local`) et **Zenbase** (8 collections dédiées : `notes`, `todo_lists`, `todo_tasks`, `kanban_boards`, `kanban_cards`, `kanban_templates`, `timers`, `user_preferences`) en mode **Realtime-first / Zéro Polling** via **Zenbase Realtime (WebSocket multiplexé)**, une **file hors-ligne (outbox)** et un rattrapage delta avec soft delete (`deleted_at`) uniquement à la réouverture après déconnexion, après coupure réseau ou sur action manuelle (0 requête de lecture en continu et 0 activité réseau en veille) :
+  - **Ajout, mise à jour et suppression par entité** : chaque action ne transfère que le document concerné et se répercute immédiatement sur tous vos appareils connectés (et au réveil pour les appareils hors-ligne, avec purge automatique des suppressions au-delà de 30 jours).
+  - **Données synchronisées** : **Notes** (contenu et paramètres par note), **Todos** (listes, tâches et sous-tâches), **Tableaux Kanban, cartes & modèles**, **Timers enregistrés** *(hors minuteurs éphémères et état de sonnerie)* et **Préférences UI** (thème, couleur d'accent, barre d'onglets).
   - **Fusion intelligente & isolation entre comptes** :
-    - Premier compte sur un navigateur hors-ligne ou reconnexion au **même compte** : fusion intelligente par identifiant et horodatage le plus récent (avec suivi des suppressions), sans perte de données.
+    - Premier compte sur un navigateur hors-ligne ou reconnexion au **même compte** : réconciliation entité par entité par horodatage le plus récent (*Last-Write-Wins*), sans écraser les autres éléments modifiés en parallèle.
     - Connexion à un **compte différent** (*Compte A* → *Compte B*) : isolation stricte — aucune donnée du compte précédent n'est fusionnée ni conservée en cache local ; l'espace local est directement remplacé par les données cloud du nouveau compte (ou réinitialisé proprement si le compte est neuf).
   - **Déconnexion sûre** : la déconnexion met en pause la synchronisation et conserve vos données en local pour continuer hors-ligne (sans cache séparé par compte).
 

@@ -29,8 +29,8 @@ import {
   IconUnderline,
   IconWrapText,
 } from '../shared/Icons';
+import { DropdownMenu } from '../shared/Dropdown';
 import { NoteEditorSettings, NoteSpellCheckLang } from '../shared/types';
-import { useClickOutside } from '../shared/useClickOutside';
 import { SpellCheckEngineStatus } from './spellcheckClient';
 
 export interface NotesFormatToolbarProps {
@@ -96,80 +96,17 @@ export const NotesFormatToolbar: React.FC<NotesFormatToolbarProps> = ({
 }) => {
   const barRef = useRef<HTMLDivElement | null>(null);
   const rightGroupRef = useRef<HTMLDivElement | null>(null);
-  const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
-  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-  const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
-  const settingsMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [showOverflowMenu, setShowOverflowMenu] = useState<boolean>(false);
-  const [overflowMenuLeft, setOverflowMenuLeft] = useState<number>(8);
   const [showSettingsMenu, setShowSettingsMenu] = useState<boolean>(false);
   const [settingsSubView, setSettingsSubView] = useState<'root' | 'spellcheck'>(
     'root'
   );
 
-  const closeOverflowMenu = useCallback(() => setShowOverflowMenu(false), []);
   const closeSettingsMenu = useCallback(() => {
     setShowSettingsMenu(false);
     setSettingsSubView('root');
   }, []);
-
-  useClickOutside(
-    useMemo(() => [overflowBtnRef, overflowMenuRef], []),
-    showOverflowMenu,
-    closeOverflowMenu
-  );
-  useClickOutside(
-    useMemo(() => [settingsBtnRef, settingsMenuRef], []),
-    showSettingsMenu,
-    closeSettingsMenu
-  );
-
-  const toggleOverflowMenu = () => {
-    setShowSettingsMenu(false);
-    setSettingsSubView('root');
-    setShowOverflowMenu((prev) => {
-      const next = !prev;
-      if (next && barRef.current && overflowBtnRef.current) {
-        const barRect = barRef.current.getBoundingClientRect();
-        const btnRect = overflowBtnRef.current.getBoundingClientRect();
-        const menuWidth = 224;
-        const desiredLeft = btnRect.left - barRect.left;
-        const clampedLeft = Math.max(
-          8,
-          Math.min(desiredLeft, barRect.width - menuWidth - 8)
-        );
-        setOverflowMenuLeft(clampedLeft);
-      }
-      return next;
-    });
-  };
-
-  const toggleSettingsMenu = () => {
-    setShowOverflowMenu(false);
-    setShowSettingsMenu((prev) => {
-      if (prev) {
-        setSettingsSubView('root');
-        return false;
-      }
-      setSettingsSubView('root');
-      return true;
-    });
-  };
-
-  // Fermeture avec Échap
-  useEffect(() => {
-    if (!showOverflowMenu && !showSettingsMenu) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowOverflowMenu(false);
-        setShowSettingsMenu(false);
-        setSettingsSubView('root');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showOverflowMenu, showSettingsMenu]);
 
   const leftItems: ToolbarItem[] = useMemo(
     () => [
@@ -397,59 +334,50 @@ export const NotesFormatToolbar: React.FC<NotesFormatToolbarProps> = ({
         })}
 
         {overflowItems.length > 0 && (
-          <button
-            ref={overflowBtnRef}
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              toggleOverflowMenu();
+          <DropdownMenu
+            placement="top"
+            align="start"
+            preserveFocus
+            open={showOverflowMenu}
+            onOpenChange={(next) => {
+              setShowOverflowMenu(next);
+              if (next) {
+                closeSettingsMenu();
+              }
             }}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-              showOverflowMenu
-                ? 'bg-md-primary text-md-on-primary'
-                : 'hover:bg-md-surface-high text-md-on-surface'
-            }`}
-            title={`Plus d'options (${overflowItems.length})`}
-            aria-label="Plus d'options de formatage"
-            aria-expanded={showOverflowMenu}
-          >
-            <IconMoreHorizontal size={15} />
-          </button>
+            ariaLabel="Plus d'options de formatage"
+            panelClassName="w-56"
+            items={overflowItems.map((item, idx) => ({
+              id: item.id,
+              label: item.label,
+              icon: (
+                <span className="w-4 h-4 flex items-center justify-center text-md-primary">
+                  {item.renderIcon()}
+                </span>
+              ),
+              dividerBefore:
+                idx > 0 && item.group !== overflowItems[idx - 1].group,
+              onSelect: item.onAction,
+            }))}
+            renderTrigger={({ open, ref, style, triggerProps }) => (
+              <button
+                ref={ref}
+                style={style}
+                {...triggerProps}
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  open
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'hover:bg-md-surface-high text-md-on-surface'
+                }`}
+                title={`Plus d'options (${overflowItems.length})`}
+                aria-label="Plus d'options de formatage"
+              >
+                <IconMoreHorizontal size={15} />
+              </button>
+            )}
+          />
         )}
       </div>
-
-      {/* Menu déroulant de débordement (toujours contenu dans la largeur de la fenêtre) */}
-      {showOverflowMenu && overflowItems.length > 0 && (
-        <div
-          ref={overflowMenuRef}
-          style={{ left: `${overflowMenuLeft}px` }}
-          className="krono-menu-enter absolute bottom-full mb-2 w-56 rounded-2xl bg-md-surface-container border border-md-outline shadow-2xl py-1.5 z-50 max-h-64 overflow-y-auto"
-        >
-          {overflowItems.map((item, idx) => {
-            const showDivider =
-              idx > 0 && item.group !== overflowItems[idx - 1].group;
-            return (
-              <React.Fragment key={item.id}>
-                {showDivider && <div className="h-px bg-md-outline my-1" />}
-                <button
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    item.onAction();
-                    setShowOverflowMenu(false);
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs font-medium text-md-on-surface hover:bg-md-surface-high flex items-center gap-2.5 transition-colors"
-                >
-                  <span className="w-4 h-4 flex items-center justify-center text-md-primary shrink-0">
-                    {item.renderIcon()}
-                  </span>
-                  <span className="truncate">{item.label}</span>
-                </button>
-              </React.Fragment>
-            );
-          })}
-        </div>
-      )}
 
       {/* Partie droite : Taille police + Couleur texte + Surligneur + Effacer + Paramètres d'édition */}
       <div ref={rightGroupRef} className="flex items-center gap-0.5 shrink-0">
@@ -517,32 +445,38 @@ export const NotesFormatToolbar: React.FC<NotesFormatToolbarProps> = ({
         <div className="h-4 w-px bg-md-outline mx-0.5 shrink-0" />
 
         {/* Bouton compact à l'extrême droite : Paramètres d'édition (Word Wrap & Orthographe) */}
-        <button
-          ref={settingsBtnRef}
-          type="button"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            toggleSettingsMenu();
+        <DropdownMenu
+          placement="top"
+          align="end"
+          preserveFocus
+          open={showSettingsMenu}
+          onOpenChange={(next) => {
+            setShowSettingsMenu(next);
+            if (next) {
+              setShowOverflowMenu(false);
+              setSettingsSubView('root');
+            } else {
+              setSettingsSubView('root');
+            }
           }}
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-            showSettingsMenu
-              ? 'bg-md-primary text-md-on-primary'
-              : 'hover:bg-md-surface-high text-md-on-surface'
-          }`}
-          title="Paramètres d'édition (Retour à la ligne, Orthographe)"
-          aria-label="Paramètres d'édition des notes"
-          aria-expanded={showSettingsMenu}
-          aria-haspopup="menu"
-        >
-          <IconSettings size={14} />
-        </button>
-      </div>
-
-      {/* Popover Paramètres d'édition (Retour à la ligne + Sous-menu Vérification orthographique) */}
-      {showSettingsMenu && (
-        <div
-          ref={settingsMenuRef}
-          className="krono-menu-enter absolute bottom-full right-2.5 mb-2 w-64 rounded-2xl bg-md-surface-container border border-md-outline shadow-2xl py-1.5 z-50 text-xs"
+          panelClassName="w-64 py-1.5 text-xs"
+          ariaLabel="Paramètres d'édition des notes"
+          renderTrigger={({ open, ref, style, triggerProps }) => (
+            <button
+              ref={ref}
+              style={style}
+              {...triggerProps}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                open
+                  ? 'bg-md-primary text-md-on-primary'
+                  : 'hover:bg-md-surface-high text-md-on-surface'
+              }`}
+              title="Paramètres d'édition (Retour à la ligne, Orthographe)"
+              aria-label="Paramètres d'édition des notes"
+            >
+              <IconSettings size={14} />
+            </button>
+          )}
         >
           {settingsSubView === 'root' ? (
             <>
@@ -750,8 +684,8 @@ export const NotesFormatToolbar: React.FC<NotesFormatToolbarProps> = ({
               )}
             </div>
           )}
-        </div>
-      )}
+        </DropdownMenu>
+      </div>
     </div>
   );
 };

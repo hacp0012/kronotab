@@ -173,6 +173,9 @@ export const Modal: React.FC<ModalProps> = ({
 
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
+      if (e.target instanceof Node && e.target !== dialog && dialog.contains(e.target)) {
+        return false;
+      }
       const r = dialog.getBoundingClientRect();
       return (
         e.clientX < r.left ||

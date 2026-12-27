@@ -1,4 +1,4 @@
-# KronoTab — Guide d'utilisation des Todos
+# Kronote — Guide d'utilisation des Todos
 
 > Navigation : [Application (Global)](./app.md) · [Timers](./timers.md) · **Todos** · [Notes](./notes.md)
 
